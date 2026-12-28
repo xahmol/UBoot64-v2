@@ -50,7 +50,7 @@ There is no automated test suite; testing is on the real U64 through c64bridge (
 | `src/petscii_ascii.c` | 0 | ASCII↔PETSCII conversion |
 | `src/slotmenu.c` | 1 | Boot menu, slot editing, boot execution |
 | `src/time.c` | 1 | NTP sync, colour editor, config UI |
-| `src/splash.c` | 1 | Startup splash screen |
+| `src/splash.c` | 3 | Startup splash screen |
 | `src/filebrowse.c` | 2 | File browser, REU-backed directory listing |
 | `src/convert.c` | 3 | Built-in conversion of v1/v2/v3 config and slot files at start-up (#23) |
 | `src/uciprg.c` | 3 | Slots that start a .prg from an Ultimate path via the REU (UCI mode) |
@@ -67,6 +67,15 @@ There is no automated test suite; testing is on the real U64 through c64bridge (
 - Slot data lives in REU starting at address 0; directory listing follows after slot data
 - UCI transfers are limited to 500 bytes per chunk (`SAVE_BUF_SIZE`) due to 512-byte queue cap
 
+## Agents, skills and models
+
+Set up on 2026-12-28 after GeoUltra's model (global CLAUDE.md, "Agents, skills and model choice").
+
+- **Gotcha skills** (`.claude/skills/`): `uboot64-oscar64` (compiler traps, full banks), `uboot64-firmware` (UCI, SoftIEC, what changed per firmware), `uboot64-e2e` (tests on the devices). A fix whose cause fits a skill adds a line there in the same commit.
+- **Agents** (`.claude/agents/`): `code-sweep`, `doc-sync`, `release-prep`. They read and write reports under `build/`; they never commit, push, post, deploy or use the Ultimates. Their findings are verified in the main conversation.
+- The E2E suite has no agent: it uses the user's devices, so it runs in the main conversation after the user agrees.
+- A code sweep before each release, and after about ten feature commits.
+
 ## Verification status (v4.0.0, branch `v3.1.0-fixes`)
 
 Everything from the DMBoot v5 port and the v4.0.0 fix round was tested on the U64 (firmware 3.15a) via c64bridge on 2026-09-28: the `textInput()` overflow fix, the completed and malloc-free UCI library (mounts, REU preload, UCI listing, config/slot save and load, NTP "00,OK"), GitHub #4-#18, three NTP servers and start-up modes, SoftIEC host paths / root-partition slots / image tracking, NTP server editing (F5 → F5: RUN/STOP keeps a server, also after typing in it; RETURN changes it; only that field is saved), and both upgraders (`uboot_upd23` on a v2 file set, `uboot_upd12` on a v1 file set: config and slots converted, REU slots get `reu_path`, NTP servers 2 and 3 filled, the converted slots boot). Details are in the closed GitHub issues and the git log.
@@ -78,6 +87,10 @@ Not yet tested:
 - An intermittent glitch seen once: right after entering a D64 on the SoftIEC drive, one listing line came through garbled (`1000          PRG`); correct after F1. Not reproduced in 6 further enter/leave rounds (2026-09-28). The garbled text is exactly what the parser makes of the line `1000  "BIG 1000"   PRG` without its opening quote (the name is then taken from after the closing quote), so most likely one byte was lost on the IEC bus, not a parser bug. Watch for it.
 
 2026-10-03 (v4.0.0 on `main`): format v4 and the built-in conversion (v1/v2/v3, #23), program settings files (automatic .cfg/.usr, baseline `uboot64/uboot64.cfg`, per-slot file with S in UCI and SoftIEC IEC mode, #22), programs from UCI mode via the REU (`src/uciprg.c`), library v1.3.0 (v1.4.0 since, which only adds the unused Heartbeat player) with its network module in bank 1: all covered by `make e2e`, green on both U64s; NTP checked separately on both. The user converted their own files on the U64-II with 4.0.0 (backups `.V3` verified). Released as v4.0.0 on 2026-10-03 after the user's visual check; video https://youtu.be/SJ5f_IsWa9w.
+
+2026-12-28 (uncommitted at the time of writing): `make e2e` steps all green on the U64-II with firmware 3.16, built with both the old Oscar64 (69a2094) and upstream f7bd3d5, which is the installed one since (old: `~/oscar64-backup-69a2094`). For that `src/splash.c` moved to bank 3 and `main()` keeps the software stack pointer across RAMTAS (ARCHITECTURE 12.13). NTP on 3.16: `00,ok`. 40 of 40 starts right after a conversion were good (#24: not proof that it is gone). Not run on the Elite; skipped for v4.0.1 (user, 2026-12-28).
+
+2026-12-28, after the code sweep (`build/sweep/2026-12-28.md`): findings 1-6 fixed (config and slot files replaced safely, upgraders refuse other versions, slot keys 0-9/A-H only, slots read again after a failed program start). `make e2e` with the new file safety steps green on the U64-II, firmware 3.16. Not tested: a full disk, an open error other than "missing". Findings 7-16 are open.
 
 - Known, flagged for later (#25): no Ultimate Audio for programs started from UBoot64 (the firmware prohibits it for UBoot64's FC3 cartridge type); in the README's "Known issues".
 - Known, parked (#24, 2026-10-03): the start right after a built-in conversion (seen on both U64s) (#23) hangs now and then in the IEC scan (`iec_present()`, Kernal LISTEN/SECOND, IRQ off; about 1 in 20 such starts; never in normal starts or on the U64-II). A restart gets past it. Because of it `make e2e` fails on the Elite about 1 run in 7; check the failure is this one (timeout after "Drive B: ... 1581", "IRQ STOPPED") before chasing it.

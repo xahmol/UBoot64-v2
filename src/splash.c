@@ -55,8 +55,11 @@
 #include "defines.h"
 #include "splash.h"
 
-#pragma code(bcode1)
-#pragma data(bdata1)
+// Bank 3: bank 1 has no room for the 2 KB of screen data with newer Oscar64
+// versions, which generate larger code. Called from information() (bank 1)
+// with fc3_callret().
+#pragma code(bcode3)
+#pragma data(bdata3)
 
 // Splash screen data layout:
 //   [0]        = border colour

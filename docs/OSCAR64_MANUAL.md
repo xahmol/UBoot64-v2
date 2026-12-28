@@ -2045,6 +2045,48 @@ Both found on real hardware; both checked in the `.asm` listing.
   reads whose only purpose is the side effect in inline assembly**
   (`__asm { lda $dc0d }`), or store the value somewhere.
 
+### Upstream main f7bd3d5 (2026-12-26): the installed version since 2026-12-28
+
+`~/oscar64` is at this version now; the previous one (69a2094, branch
+`geos-fix`) is kept in `~/oscar64-backup-69a2094`. Run-time tested with
+UBoot64-v2 and newyear2027 only; 17 other projects were compiled with both
+versions: no new build failure, and mandelbrot-upic builds only with the new
+one (69a2094 leaves no room for its heap and stack).
+
+Compared with the previous v1.32.273-141 (about 130 commits):
+- **Compiler crash:** a program that only calls the library's
+  `reu_count_pages()` and stores the result stops at `-O2` and `-Os` with
+  `NumberSet.h:50: Assertion 'elem >= 0 && elem < size' failed`; `-O0` and
+  `-O1` compile it. The same call followed by a `printf` of the result
+  compiled. A `make` rule sees exit code 134.
+- **Larger code:** UBoot64's cartridge bank 1 grew by 512 bytes and no
+  longer fitted; `mainloop()` went from 1301 to 1485 bytes. After moving
+  2 KB to another bank and the fix below, UBoot64's end-to-end suite passes
+  on an Ultimate 64-II with this version.
+- **Kernal RAMTAS (`$FD50`) clears the software stack pointer:** a program
+  that calls it from `main()` (cartridge start-up code) loses `__sp`, which
+  the runtime startup has just set. Stack frames then lie at `$FFxx`: writes
+  go to RAM, reads come from the Kernal ROM. It can go unnoticed until a
+  compiler update makes the frames larger. Save it on the hardware stack:
+  `lda __sp / pha / lda __sp + 1 / pha / jsr $fd50 / pla / sta __sp + 1 /
+  pla / sta __sp`.
+- **Fixed upstream:** the inlined function that returns
+  `(char *)(integer expression)` and was folded to a null pointer (see "Two
+  -O2 code-generation traps" above) now gives the right addresses in the
+  test program. Keep `__noinline` until the project uses the new compiler.
+- **Double-star function pointer casts do not parse:**
+  `*(void (**)(void))0xfffe = irq;` gives error 3006/3013 ("Term starts with
+  invalid token ')'") in every version since f3508c0 (2026-08-20; its parent
+  a7305f9 is fine), so also in the v1.32.273 tag and 69a2094. Upstream #437 repaired only the
+  single-star form. Use a typedef: `typedef void (*Vec)(void);
+  *(Vec *)0xfffe = irq;`. Found in vdcmaniac (`include/vdc_raster.c:763`),
+  which compiles again that way (2026-12-28; not run).
+- **The local fast-call patch** (69a2094, `BC_REG_FPARAMS`) is in upstream
+  now, in the same form.
+- **Renamed runtime routines:** `mul16`, `divmod`, `mul32`, `divs16` ... in
+  crt.c are now `__mul16`, `__divmod` and so on: inline assembly that
+  calls them by name needs the new names.
+
 ### Memory layout for Oric Atmos
 
 ```c
@@ -2560,3 +2602,80 @@ void cwin_pop(w);   // restore from overlay RAM
 ### Printf format support
 
 `%d` (int16), `%u` (uint16), `%x` (uint16 hex), `%s`, `%c`, `%%`, width+zero-fill (e.g. `%02u`). No floats (`-dNOFLOAT`). Max 79 formatted chars. Implemented via internal `_cwin_vformat` without `va_list` (Oscar64 native-mode `va_arg` is broken — see gotcha above).
+
+---
+
+## GEOS target and Atari zero page layout (geos-oscar64, 2026-10-24)
+
+Found while writing the geos-oscar64 library (`~/git/geos-oscar64`, GeoUTools).
+
+### Building GEOS applications
+
+Oscar64 has no GEOS target. Recipe: `-tm=atari -tf=bin -n -rt=<lib>/include/geos/geos_crt.c`.
+`-tm=atari` is used only for its zero page layout: WORK_Y `$80`, WORK `$81`,
+FPARAMS `$8B`-`$96`, IP `$97`, ACCU `$99`, ADDR `$9D`, STACK (sp) `$A1`,
+LOCALS `$A3`, TMP `$A5`, TMP_SAVED `$C5`-`$D4` (`oscar64/Compiler.cpp`
+ParseSource); the default C64 layout `$02`-`$63` collides with GEOS r0-r15.
+The only other Atari effects are the `__ATARI__` define (conio.c takes its
+Atari path) and default regions, both overridden by a custom runtime. The
+zero page layouts are hard-coded per target (MachineTypes.cpp defaults,
+Compiler.cpp overrides for atari, x16, `-xz`); the linker cannot move them.
+Details in geos-oscar64's `docs/GEOSLIB_MANUAL.md` and `~/.claude/geos_reference.md`.
+
+### Compiler bug: fast-call parameter range size (Atari layout crash)
+
+`InterCodeGenerator.cpp` (~line 6507, upstream da1716d 2026-10-28 still has it):
+`dec->mLinkerObject->mTempSizes[0] = BC_REG_FPARAMS_END - dec->mFastCallBase;`
+uses an absolute address as a size; correct is
+`BC_REG_FPARAMS_END - BC_REG_FPARAMS - dec->mFastCallBase`. With the C64
+layout the overestimate stays below `$100` (harmless); with `-tm=atari` the
+range runs past `$FF` and the compiler aborts with
+`NumberSet::operator[] ... Assertion 'elem >= 0 && elem < size'` in
+`NativeCodeInstruction::FilterRegUsage`, for every function with more
+than 12 bytes of fast-call parameters, e.g. `sprintf` -> `sformat`. Repro:
+`#include <stdio.h> char b[40]; int main(void){sprintf(b,"x");return 0;}`
+with `-n -tm=atari`. The one-line fix passes the full autotest suite
+(`make check` in `make/`). The fix is kept as `patches/oscar64-fastcall-tempsize.patch` in
+geos-oscar64 (v0.1.1+, manual section 10); `~/oscar64` carries it on local
+branch `geos-fix` (upstream da1716d + patch, 2026-10-28; rebase on update,
+never push). No upstream PR: the author is not open to AI-assisted PRs.
+
+### `-tf=bin` output range
+
+Writes `mMemory[mProgramStart..mProgramEnd)`: from the start of the lowest
+used region to the last non-zero byte of the highest one (Linker.cpp
+WriteBinFile). A `startup` region at the load address fixes the start.
+
+### Named asm blocks in headers are duplicated per translation unit
+
+An `__asm name { }` block defined in a header that several `.c` files include
+(even with include guards) is emitted once per file (two `helper2` objects in
+the `.map`). Shared assembler helpers belong in a `.c` file as C functions
+with an inline-asm body, declared in the header:
+`__noinline void helper(void);` + `__noinline void helper(void) { __asm volatile { ... } }`.
+Those are callable from other asm (`jsr helper`) and from C. Do not end the
+body with an explicit `rts` (the compiler merged it with its own); keep
+`__noinline`. Self-modifying code inside such a body works: `sta st1 + 1`
+patches the operand of a label `st1:` in the same asm block (checked in
+the `.asm` listing).
+
+A named asm block is a valid address constant in a static initialiser:
+`static const struct menuitem m = { "quit", 0, quit_cb };` with
+`quit_cb` an `__asm` block puts its address in the table.
+
+### Forward references from asm to the runtime
+
+Labels of named asm blocks in the `-rt=` runtime file are not visible to
+inline asm in the program (the runtime is parsed after it): "error 3027:
+Undefined label". Use C functions with asm bodies (above), declared in a
+header, for anything user code must `jsr` to.
+
+### Arrays in structs
+
+Flexible array members (`struct icondef tab[];`) are rejected: "error 3022:
+Undefined type used in struct member declaration". Zero-length arrays
+(`tab[0]`) are accepted; for initialised tables declare a struct type with
+the real size (`struct { ...; struct icondef tab[n]; }`) and cast.
+String literals do not initialise a `char *` member of a `const` struct:
+"error 3008: Incompatible constant initializer" -> declare the member
+`const char *`.

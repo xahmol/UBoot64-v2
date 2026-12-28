@@ -101,6 +101,15 @@ char menuslotkey(char slotnumber)
     }
 }
 
+char isslotkey(char key)
+// Routine to check if a key belongs to a menu slot
+// Input: key = PETSCII value of key pressed
+// Output: 1 for 0-9 and A-H (SLOTS slots), else 0. Without the upper limit
+//         I-Z would read and write past the slot area.
+{
+    return (key > 47 && key < 58) || (key > 64 && key < 65 + SLOTS - 10);
+}
+
 char keytomenuslot(char keypress)
 // Routine to convert keypress to numerical slotnumber
 // Input: keypress = ASCII value of key pressed 0-9 or a-z
@@ -182,7 +191,7 @@ char validkey(char key)
     {
         return 1;
     }
-    if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0 - 9 or a - z
+    if (isslotkey(key))
     {
         get_slot_from_reu(keytomenuslot(key));
         if (strlen(Slot.menu) != 0) // Check if menuslot is empty
@@ -358,7 +367,7 @@ void pickmenuslot()
     do
     {
         key = cwin_getch();
-    } while ((key < 48 || key > 57) && (key < 65 || key > 90));
+    } while (!isslotkey(key));
     menuslot = keytomenuslot(key);
     selected = 1;
     get_slot_from_reu(menuslot);
@@ -572,7 +581,7 @@ void pickmenuslot()
 
             save_slot_to_reu(menuslot);
             cwin_console_printf(&cw, cfg.colors.text, "Saving. Please wait.          ");
-            write_slotsfile(0);
+            fc3_callret(3, write_slotsfile, 1);
         }
     }
 }
@@ -1011,7 +1020,7 @@ void runbootfrommenu(char select)
             strncpy(Slot.reu_path, Slot.image_a_path, MAXPATHLEN - 1);
             Slot.reu_path[MAXPATHLEN - 1] = 0;
             save_slot_to_reu(select);
-            write_slotsfile(0);
+            fc3_callret(3, write_slotsfile, 1);
         }
         load_reu_with_reroute(Slot.reu_path, Slot.reu_image, Slot.reusize);
         ErrorCheckMmounting();
@@ -1023,6 +1032,12 @@ void runbootfrommenu(char select)
         // In bank 3 (src/uciprg.c); returns only when it can't start the
         // program, so bank 1 is mapped back for this code
         fc3_callret(3, uciprg_boot, 1);
+        if (Slot.command & COMMAND_REU)
+        {
+            // The REU image went over the slots in the REU: read them again,
+            // or the next save would write that image into the slot file
+            fc3_callret(3, read_slotsfile, 1);
+        }
         return;
     }
 
@@ -1089,7 +1104,7 @@ char deletemenuslot()
     do
     {
         key = cwin_getch();
-        if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0 - 9 or a - z
+        if (isslotkey(key))
         {
             menuslot = keytomenuslot(key);
             selected = 1;
@@ -1119,6 +1134,7 @@ char deletemenuslot()
     if (selected == 1)
     {
         memset(&Slot, 0, sizeof(Slot));
+        Slot.cfgvs = CFGVERSION; // Checked by load_slots() (src/fileio.c)
         save_slot_to_reu(menuslot);
         changesmade = 1;
     }
@@ -1150,7 +1166,7 @@ char toggledefaultslot()
     do
     {
         key = cwin_getch();
-        if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0 - 9 or a - z
+        if (isslotkey(key))
         {
             menuslot = keytomenuslot(key);
             selected = 1;
@@ -1219,7 +1235,7 @@ char renamemenuslot()
     do
     {
         key = cwin_getch();
-        if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0 - 9 or a - z
+        if (isslotkey(key))
         {
             menuslot = keytomenuslot(key);
             selected = 1;
@@ -1318,7 +1334,7 @@ char reordermenuslot()
             }
             else
             {
-                if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0-9,a-z
+                if (isslotkey(key))
                 {
                     get_slot_from_reu(keytomenuslot(key));
                     if (strlen(Slot.menu) != 0) // Check if menslot is empty
@@ -1431,7 +1447,7 @@ char reordermenuslot()
             else
             {
                 cwin_putat_string(&cw, 0, 24, "Restoring slot data....please wait.", cfg.colors.text);
-                read_slotsfile(0);
+                fc3_callret(3, read_slotsfile, 1);
             }
         }
     } while (key != CH_F7);
@@ -1462,7 +1478,7 @@ char edituserdefinedcommand()
     do
     {
         key = cwin_getch();
-        if ((key > 47 && key < 58) || (key > 64 && key < 91)) // If keys 0 - 9 or a - z
+        if (isslotkey(key))
         {
             menuslot = keytomenuslot(key);
             selected = 1;
@@ -1588,7 +1604,7 @@ void editmenuoptions()
     if (changesmade == 1)
     {
         cwin_putat_string(&cw, 0, 24, "Saving. Please wait.          ", cfg.colors.text);
-        write_slotsfile(0);
+        fc3_callret(3, write_slotsfile, 1);
     }
 }
 
@@ -1599,8 +1615,8 @@ void information()
     spr_show(0, true);     // Enable sprite logo
     spr_move(0, 320, 228); // Set Y position
 
-    // Show splash scree
-    show_splash_screen();
+    // Show splash screen (bank 3)
+    fc3_callret(3, show_splash_screen, 1);
 
     // Clear screen and print info and credits
     cwin_clear(&cw);

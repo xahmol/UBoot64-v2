@@ -2,6 +2,7 @@
 #define SLOTMENU__H
 
 char menuslotkey(char slotnumber);
+char isslotkey(char key);
 char keytomenuslot(char keypress);
 void presentmenuslots();
 void mainmenu();

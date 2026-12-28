@@ -292,10 +292,15 @@ __noinline void mainloop(void)
 		do
 		{
 			storageresult = resolve_storage_path();
-		} while (storageresult == 0 && cia1.tods < 5);
+		} while ((storageresult == 0 || storageresult == 3) && cia1.tods < 5);
 		if (storageresult == 0)
 		{
 			errorexit("No USB or SD storage found.");
+		}
+		if (storageresult == 3)
+		{
+			// Not "no config file": defaults must not replace the user's file
+			CheckStatus("opening dmbcfg.cfg");
 		}
 	}
 
@@ -303,7 +308,7 @@ __noinline void mainloop(void)
 	// Need to do this before printing verbose feedback to avoid printing feednack
 	// with verbose off if config file sets verbose off.
 	// But can't do this before uii_detect() as that needs to be tested before config can be read.
-	readconfigfile();
+	fc3_call(3, readconfigfile);
 
 	// Recolor header in case config file has different color scheme
 	headertext("Starting....", 0);
@@ -381,7 +386,7 @@ __noinline void mainloop(void)
 	}
 
 	// Read slots file
-	read_slotsfile(1);
+	fc3_call(3, read_slotsfile_verbose);
 
 	// Read (and print feedback of) drive configuration
 	if (!uii_parse_deviceinfo())
@@ -444,8 +449,8 @@ __noinline void mainloop(void)
 	{
 		fc3_call(1, mainmenu);
 
-		if ((menuselect > 47 && menuselect < 58) || (menuselect > 64 && menuselect < 91))
-		// Menuslots 0-9, a-z
+		if (isslotkey(menuselect))
+		// Menuslots 0-9, a-h
 		{
 			runbootfrommenu(keytomenuslot(menuselect));
 		}
@@ -515,7 +520,18 @@ int main(void)
 		ldx #$05
 		stx $D016 // Turn on VIC for PAL / NTSC check
 		jsr $FDA3 // Init I/O
-		jsr $FD50 // Init CIA1
+		// RAMTAS clears the zero page, including Oscar64's software stack
+		// pointer that the startup code has just set: keep it on the
+		// hardware stack, or stack frames end up at $FFxx under the Kernal
+		lda __sp
+		pha
+		lda __sp + 1
+		pha
+		jsr $FD50 // RAMTAS: clear zero page and $0200-$03FF, test RAM
+		pla
+		sta __sp + 1
+		pla
+		sta __sp
 		jsr $FD15 // Init I/O
 		jsr	$FF84 // Prepare IRQ
 

@@ -95,6 +95,7 @@ checked against the product name from the REST API instead.
 | | (`E2E.CFG`, `E2E.USR` next to the test D64), 0 | Program settings files (#22): `.cfg` applied, `.usr` fallback, an invalid value is reported as "(1 line skipped)" and changes nothing. Then `OWN.CFG` picked with S in the browser for slot 0 (format v4), which must win over `E2E.CFG`; then S in IEC mode on the SoftIEC drive (`own.cfg` as SEQ, `x` as USR → `x.usr`; skipped when the SoftIEC drive is off; switches on F8 so F3 opens the whole file system, and presses ↑ first, since the drive keeps its directory between starts); then a 40 KB `.prg` added with RETURN in UCI mode and booted from its Ultimate path via the REU, with its `.cfg`; then the baseline file `uboot64/uboot64.cfg` on the config's storage, applied at start-up. The setting is the unused printer's ink density, read back over REST and restored |
 | | (v1 config + already converted slots), Y | An interrupted conversion: config converted, slots kept and not backed up again |
 | | `uboot_upd12.prg`, `uboot_upd23.prg` | The standalone upgraders on the same v1/v2 sets, same field checks |
+| | (current, short and interrupted file sets) | File safety: the upgraders refuse files of another version and short slot files; a short slot file is reported and not changed; `.new` files of an interrupted save are taken; a slot 0 deleted by v4.0.0 doesn't block the start; I and Z are no slots; the slots survive a REU slot whose program doesn't exist |
 | | F7 | Quit to BASIC (BASIC start screen) |
 
 ## Screenshots for README.md

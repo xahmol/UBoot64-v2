@@ -257,7 +257,7 @@ From v4.0.0 UBoot64 converts the configuration and slot files of earlier version
 
 ![Old configuration files converted](<Screenshots/UBoot64 - Convert done.png>)
 
-The separate upgrade tools still work, for this release: `uboot_upd12.prg` (v1) and `uboot_upd23.prg` (v2) convert to the current format too, without keeping copies. Run them from the Ultimate UI or a BASIC prompt before starting UBoot64. There is no tool for v3: the cartridge does it.
+The separate upgrade tools still work, for this release: `uboot_upd12.prg` (v1) and `uboot_upd23.prg` (v2) convert to the current format too, without keeping copies. They stop without changing anything when the files are not of their version. Run them from the Ultimate UI or a BASIC prompt before starting UBoot64. There is no tool for v3: the cartridge does it.
 
 ### First run
 ([Back to contents](#contents))

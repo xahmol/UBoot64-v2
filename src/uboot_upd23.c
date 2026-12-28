@@ -239,6 +239,8 @@ void writeconfigfile()
     uii_close_file();
 }
 
+#define V2_CFG_SIZE 100 // Size of a v2 config file
+
 void read_old_configfile()
 // Read a v2 config file directly into the current ConfigStruct shape (v2
 // and v3 share the same layout aside from one appended trailing field) and
@@ -259,6 +261,14 @@ void read_old_configfile()
     CheckStatus("reading config");
     bytesread = uii_readdata();
     uii_accept();
+
+    // Only a v2 file may be converted: a newer one would be damaged
+    if (bytesread < V2_CFG_SIZE || uii_data[0] != 2)
+    {
+        uii_close_file();
+        error("\nThe config file is not a v2 config file.\nNothing was changed. UBoot64 itself\nconverts older files when it starts.");
+    }
+
     memcpy(&cfg, uii_data, min((unsigned)sizeof(cfg), bytesread));
 
     uii_close_file();
@@ -276,6 +286,7 @@ void read_old_slotsfile()
     long count = OLDSLOT_BUFFER_START;
     long end = OLDSLOT_BUFFER_START + ((long)V3_SLOT_SIZE * SLOTS);
     unsigned bytesread;
+    unsigned got;
     char ypos;
 
     // Go to proper dir
@@ -291,9 +302,12 @@ void read_old_slotsfile()
     ypos = cw.cy + 1;
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading %lu to %lu", count, end);
 
-    while (count < end)
+    // A pass without data is the end of the file. Asks for more than the
+    // file should have, so that a larger one shows.
+    do
     {
-        uii_read_file(sizeof(Slot) * SLOTS);
+        got = 0;
+        uii_read_file(0x7800);
 
         while (uii_isdataavailable() || uii_ismoredataavailable())
         {
@@ -302,12 +316,19 @@ void read_old_slotsfile()
             CheckStatus("reading slots");
             reu_store(count, uii_data, bytesread);
             count += bytesread;
+            got += bytesread;
             cwin_cursor_move(&cw, 0, ypos);
             cwin_console_printf(&cw, VCOL_YELLOW, "Reading slot data to %lu.", count);
         }
-    }
+    } while (got && count <= end);
 
     uii_close_file();
+
+    // Exactly a v2 slot file, or nothing is changed
+    if (count != end)
+    {
+        error("\nThe slots file is not a v2 slots file.\nNothing was changed.");
+    }
 
     cwin_cursor_newline(&cw);
 }
@@ -502,10 +523,6 @@ int main(void)
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading old config file...");
     read_old_configfile();
 
-    // Write new config file
-    cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new config file...");
-    writeconfigfile();
-
     // Read old slots file directly into the normal slot REU area
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading old slots file...");
     read_old_slotsfile();
@@ -519,6 +536,11 @@ int main(void)
     cwin_cursor_move(&cw, 0, cw.cy + 1);
     cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new slots file...");
     write_slotsfile();
+
+    // The config file last: it tells the format
+    cwin_cursor_move(&cw, 0, cw.cy + 1);
+    cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new config file...");
+    writeconfigfile();
 
     // Close
     cwin_cursor_move(&cw, 0, cw.cy + 1);

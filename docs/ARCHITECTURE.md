@@ -168,9 +168,9 @@ Defined in `src/main.c` via `#pragma region`:
 | Bank | ROM address | Contents |
 |------|------------|----------|
 | 0 | `$8000–$BFFF` | Cold start, banking control, common routines (bank0 region) |
-| 1 | `$8000–$BFFF` | Slot menu UI, NTP/config, colour editor, splash screen |
+| 1 | `$8000–$BFFF` | Slot menu UI, NTP/config, colour editor |
 | 2 | `$8000–$BFFF` | File browser, directory listing engine |
-| 3 | `$8000–$BFFF` | Reserved (empty) |
+| 3 | `$8000–$BFFF` | Conversion of old files, programs from UCI mode, splash screen |
 
 ### Global Variables in RAM (bank 0 / `$0900` region)
 
@@ -255,8 +255,9 @@ Bank 0 code runs from RAM (`$0900+`) and is always accessible regardless of whic
 | Bank 0 (mainloop) | `information()` | Bank 1 | `fc3_call(1, information)` |
 | Bank 0 (mainloop) | `editmenuoptions()` | Bank 1 | `fc3_call(1, editmenuoptions)` |
 | Bank 0 (mainloop) | `edittimeconfig()` | Bank 1 | `fc3_call(1, edittimeconfig)` |
-| Bank 1 (slotmenu) | `show_splash_screen()` | Bank 1 | direct (same bank) |
-| Bank 1 (slotmenu) | `write_slotsfile()` | Bank 0 | direct (bank 0 runs from RAM) |
+| Bank 1 (slotmenu) | `show_splash_screen()` | Bank 3 | `fc3_callret(3, show_splash_screen, 1)` |
+| Bank 0 (mainloop) | `readconfigfile()`, `read_slotsfile_verbose()` | Bank 3 | `fc3_call(3, f)` |
+| Bank 1 (slotmenu, time) | `write_slotsfile()`, `read_slotsfile()`, `writeconfigfile()` | Bank 3 | `fc3_callret(3, f, 1)` |
 | Bank 1 (slotmenu) | `get/save_slot_to_reu()` | Bank 0 | direct (bank 0 runs from RAM) |
 | Bank 2 (filebrowse) | `pathconcat()` | Bank 0 | direct (bank 0 runs from RAM) |
 | Bank 2 (filebrowse) | `errorexit()` | Bank 0 | direct (bank 0 runs from RAM) |
@@ -341,6 +342,13 @@ on whichever device was found. The upgrade tools (`src/uboot_upd12.c`,
 since they're compiled independently — it must
 resolve to the same device the main cartridge will use, or an upgrade could
 land on a device the cartridge never looks at.
+
+**Safe replacement (2026-12-28).** The config and slot file functions are in bank 3, because bank 0 is full.
+- A save writes a new file (`dmbcfg.new`, `dmbslt.new`), reads its size back and only then deletes the old file and renames the new one (`replace_file()`). The size check is needed: the firmware's write command ignores a short write, so a full disk answers "00,OK" too.
+- After an interruption between the delete and the rename, the next start finds no old file and renames the `.new` file (`resolve_storage_path()`, `load_slots()`).
+- Defaults are written only when the firmware says `FILE DOESN'T EXIST` (`FILE_MISSING`). Any other error ends in a message; the user's file stays.
+- A slot file that ends too early is reported, instead of being read for ever. `Slot.cfgvs` 0, which v4.0.0 left in deleted slots, is set to `CFGVERSION` when the file is read.
+- A slot whose REU image was loaded but whose program can't be started: the image lies over the slots in the REU, so `runbootfrommenu()` reads the slot file again.
 
 Because the UCI data queue is limited to 512 bytes per transfer, large structures are written in `SAVE_BUF_SIZE` (500 byte) chunks in `write_slotsfile()`, draining via `uii_write_file()` in a loop.
 
@@ -709,10 +717,10 @@ These structures are local to `filebrowse.c`. `next`/`prev` fields are raw REU b
 | `void load_reu_with_reroute(char *path, char *reu_image, char reusize)` | Preload a REU image, retrying the real `uii_open_file()` call across USB ports (including the `/usb*/` wildcard prefix) if the stored path has moved; on success calls `uii_load_reu()`/`uii_close_file()`. Any open failure is treated as "keep hunting" (no disk-image-type concern for `.REU` files). Prompts to insert the stick and retry, or F7 to abort to BASIC, if unreachable everywhere |
 | `void get_slot_from_reu(char number)` | DMA load slot `n` from REU into `Slot` global |
 | `void save_slot_to_reu(char number)` | DMA store `Slot` global to slot `n` in REU |
-| `void write_slotsfile(char verbose)` | Write all 18 slots from REU to `dmbslt.cfg` via UCI in 500-byte chunks |
-| `void read_slotsfile(char verbose)` | Read `dmbslt.cfg` via UCI into REU; create default file if absent; version-check |
-| `void writeconfigfile()` | Write `ConfigStruct` to `dmbcfg.cfg` via UCI |
-| `void readconfigfile()` | Read `dmbcfg.cfg` via UCI into `cfg`; create defaults if absent; version-check |
+| `void write_slotsfile(void)` (bank 3) | Write all 18 slots from REU to `dmbslt.new` via UCI in 500-byte chunks, then replace `dmbslt.cfg` (see below) |
+| `void read_slotsfile(void)`, `read_slotsfile_verbose(void)` (bank 3) | Read `dmbslt.cfg` via UCI into REU; create default file if absent; exit when it is incomplete or can't be opened |
+| `void writeconfigfile(void)` (bank 3) | Write `ConfigStruct` to `dmbcfg.new`, then replace `dmbcfg.cfg` |
+| `void readconfigfile(void)` (bank 3) | Read `dmbcfg.cfg` via UCI into `cfg`; create defaults if absent; version-check |
 
 #### `src/petscii_ascii.c` — Character set conversion
 
@@ -764,7 +772,9 @@ These structures are local to `filebrowse.c`. `next`/`prev` fields are raw REU b
 | `char editcolors()` | Interactive colour scheme editor; returns 1 if changes made |
 | `void edittimeconfig()` | Top-level configuration menu (F1 NTP toggle, F2 start-up messages (3 options), F3 offset, F4 auto-boot timeout, F5 the three NTP servers, F6 colours, F8 SoftIEC root partition toggle) |
 
-#### `src/splash.c` — Startup splash screen
+#### `src/splash.c` — Startup splash screen (bank 3, `bcode3`/`bdata3`)
+
+In bank 3 since 2026-12-28, to leave room in bank 1 for the larger code of newer Oscar64 versions.
 
 | Function | Description |
 |----------|-------------|
@@ -881,16 +891,15 @@ main()  [startcode, bank 0 ROM $8060]
   │  Copy bank0 ($8300–$C000) → RAM $0900
   └─► mainloop()  [code section, runs from RAM $0900+]
         │  Init VIC, screen (cwin_init), sprite
-        │  fc3_call(1, show_splash_screen)   [bank 1]
         │  uii_detect() — abort if no UCI
         │  Wait for USB ready (uii_change_dir loop with CIA timeout)
-        │  readconfigfile()                  [bank 0]
+        │  readconfigfile()                  [bank 3]
         │  Apply colour scheme, set verbose mode
         │  uii_identify(), print firmware info
         │  REU detection
         │  if cfg.version != CFGVERSION:
         │    fc3_call(3, convert_old_files)  [bank 3] — asks, backs up, converts v1/v2
-        │  read_slotsfile()                  [bank 0]
+        │  read_slotsfile_verbose()          [bank 3]
         │  uii_parse_deviceinfo() — detect drives
         │  fc3_call(1, time_main)            [bank 1] — NTP sync if enabled
         └─► do/while loop:
@@ -1476,7 +1485,11 @@ than a whole function's control flow.
 
 ---
 
-### 12.13 Summary Table
+### 12.13 RAMTAS (`$FD50`) Clears the Software Stack Pointer
+
+`main()` calls the Kernal's RAMTAS, which clears the zero page, after Oscar64's startup code has set its software stack pointer (`__sp`, `$23/$24`). Until 2026-12-28 (so also in v4.0.0) `mainloop()` therefore started with a stack pointer of 0 and its frame at `$FFFx`, under the Kernal ROM: writes go to RAM, reads return ROM. This went unnoticed with the older compiler; with Oscar64 f7bd3d5 it stopped at a blank screen. `main()` now keeps `__sp` on the hardware stack around the call.
+
+### 12.14 Summary Table
 
 | # | Category | File(s) | Workaround |
 |---|----------|---------|-----------|

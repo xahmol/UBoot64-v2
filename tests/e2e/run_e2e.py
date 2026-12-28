@@ -41,6 +41,8 @@ OUT = os.path.join(REPO, "build", "e2e")
 CONFIG_FILES = ("dmbcfg.cfg", "dmbslt.cfg")
 # Backups the built-in conversion writes (src/convert.c)
 CONVERT_BACKUPS = ("dmbcfg.v1", "dmbslt.v1", "dmbcfg.v2", "dmbslt.v2", "dmbcfg.v3", "dmbslt.v3")
+# New files on their way to replace the old ones (replace_file() in src/fileio.c)
+TEMP_FILES = ("dmbcfg.new", "dmbslt.new")
 STORAGES = ("sd", "usb0", "usb1", "usb2", "usb3")
 
 # ConfigStruct offsets (include/defines.h)
@@ -215,7 +217,7 @@ class DeviceRun:
         os.makedirs(self.backup_dir, exist_ok=True)
         # Also the backups a conversion keeps (dmbcfg.v3, ...): the
         # conversion steps create and delete files with these names
-        files = self.config_files(CONFIG_FILES + CONVERT_BACKUPS)
+        files = self.config_files(CONFIG_FILES + CONVERT_BACKUPS + TEMP_FILES)
         for st, name in files:
             data = self.u.read_file("/%s/%s" % (st, name))
             with open(os.path.join(self.backup_dir, "%s_%s" % (st, name)), "wb") as f:
@@ -233,7 +235,7 @@ class DeviceRun:
             return
         with open(manifest) as f:
             files = [tuple(x) for x in json.load(f)]
-        for st, name in self.config_files(CONFIG_FILES + CONVERT_BACKUPS):
+        for st, name in self.config_files(CONFIG_FILES + CONVERT_BACKUPS + TEMP_FILES):
             self.u.delete_file("/%s/%s" % (st, name))
         for st, name in files:
             with open(os.path.join(self.backup_dir, "%s_%s" % (st, name)), "rb") as f:
@@ -326,6 +328,7 @@ class DeviceRun:
         self.boot_steps(st)
         self.interrupted_convert_step(st, put)
         self.upgrader_steps(st, put)
+        self.file_safety_steps(st, put)
 
         for _, n in self.config_files() + self.config_files(CONVERT_BACKUPS):
             self.u.delete_file("/%s/%s" % (st, n))
@@ -371,8 +374,9 @@ class DeviceRun:
                 problems.append("slot 0 %s changed" % k)
         if f(after, 1, "isdefault") != 1 or f(before, 1, "isdefault") != 0:
             problems.append("slot 1 default flag %d" % f(after, 1, "isdefault"))
-        if any(after[2 * old_configs.CUR_SLOT:3 * old_configs.CUR_SLOT]):
-            problems.append("slot 2 not cleared")
+        slot2 = after[2 * old_configs.CUR_SLOT:3 * old_configs.CUR_SLOT]
+        if slot2[0] != old_configs.CFGVERSION or any(slot2[1:]):
+            problems.append("slot 2 not an empty slot of format v%d" % old_configs.CFGVERSION)
         if problems:
             self.fail("slot edit: " + "; ".join(problems))
         else:
@@ -405,6 +409,8 @@ class DeviceRun:
             self.log("ok boot: mount slot ran its program")
             self.settings_steps(folder)
         finally:
+            # First unmount: firmware 3.16 refuses to delete a mounted image
+            self.restore_drive("a", drive)
             for name in ("E2E.D64", "E2E.CFG", "E2E.USR"):
                 try:
                     self.u.delete_file(folder + "/" + name)
@@ -414,7 +420,6 @@ class DeviceRun:
                 self.u.remove_dir(folder)
             except Exception as e:
                 self.fail("could not remove %s: %s" % (folder, e))
-            self.restore_drive("a", drive)
 
     def browse_step(self):
         """F1 file browser, UCI mode: walk to E2ETEST, enter it, enter the
@@ -760,6 +765,117 @@ class DeviceRun:
                 self.fail("%s: %s" % (prg, "; ".join(problems)))
             else:
                 self.log("ok %s: files checked" % prg)
+
+    def file_safety_steps(self, st, put):
+        """The user's config and slot files survive wrong and damaged
+        files, keys without a slot and a failed program start."""
+        f = old_configs.slot_field
+        folder = "/%s/E2ETEST" % st
+        cfg4 = bytearray(old_configs.CUR_CONFIG)
+        cfg4[:len(old_configs.v3_files()[0])] = old_configs.v3_files()[0]
+        cfg4[0] = old_configs.CFGVERSION
+        cfg4 = bytes(cfg4)
+        slots4 = old_configs.converted_test_slots()
+
+        def unchanged(what, cfg, slots):
+            left = self.config_files(CONVERT_BACKUPS + TEMP_FILES)
+            if self.u.read_file("/%s/DMBCFG.CFG" % st) != cfg or self.slot_file(st) != slots or left:
+                self.fail("%s: the files were changed %s" % (what, left or ""))
+            else:
+                self.log("ok %s: files unchanged" % what)
+
+        # The upgraders refuse files that aren't theirs
+        cfg2, slots2 = old_configs.v2_files()
+        for prg, what, cfg, slots in (
+                ("uboot_upd12.prg", "current files", cfg4, slots4),
+                ("uboot_upd23.prg", "current files", cfg4, slots4),
+                ("uboot_upd23.prg", "a short slot file", cfg2, slots2[:20000]),
+                ("uboot_upd12.prg", "a short slot file", old_configs.v1_files()[0], old_configs.v1_files()[1][:5000])):
+            put(cfg, slots)
+            self.u.write_memory(0x0400, b"\x20" * 1000)
+            with open(os.path.join(REPO, "build", prg), "rb") as fh:
+                self.u.run_prg(fh.read())
+            self.wait_text("Nothing was changed.", timeout=60.0, stable=False)
+            unchanged("%s on %s" % (prg, what), cfg, slots)
+
+        # A slot file that stops halfway: reported, not read for ever
+        put(cfg4, slots4[:20000])
+        self.start(until="is incomplete", row=None)
+        unchanged("short slot file", cfg4, slots4[:20000])
+
+        # Interrupted between delete and rename: the new files are taken
+        for _, n in self.config_files():
+            self.u.delete_file("/%s/%s" % (st, n))
+        self.u.write_file("/%s/DMBCFG.NEW" % st, cfg4)
+        self.u.write_file("/%s/DMBSLT.NEW" % st, slots4)
+        self.start()
+        unchanged("interrupted save", cfg4, slots4)
+
+        # Slot 0 as v4.0.0 left a deleted slot (format version 0): it used
+        # to refuse to start. Slot 3 likewise, but filled again.
+        old = bytearray(slots4)
+        old[0:old_configs.CUR_SLOT] = bytes(old_configs.CUR_SLOT)
+        old[3 * old_configs.CUR_SLOT] = 0
+        put(cfg4, bytes(old))
+        s = self.start()
+
+        self.log("ok start with a deleted slot 0")
+
+        # I-Z have no slot
+        self.keys(["f3"], "Edit/Re-order/Delete", row=1)
+        self.keys(["f5"], "Choose menu slot to be deleted.")
+        self.u.tap_keys(["i", "z"])
+        time.sleep(1.5)
+        s = self.screen()
+        if s.contains("Slot is already empty") or s.contains("Are you sure?"):
+            self.fail("delete accepts a key without a slot")
+        else:
+            self.log("ok keys I and Z ignored")
+        self.keys(["1"], "Are you sure? Y/N")
+        self.keys_until(["y"], lambda s: s.contains("Edit/Re-order/Delete", 1), "slot 1 deleted", timeout=10.0)
+        self.keys(["f7"], "Make your choice.", row=24, timeout=20.0)
+        after = self.slot_file(st)
+        versions = [after[i * old_configs.CUR_SLOT] for i in range(old_configs.SLOTS)]
+        if len(after) != len(slots4) or set(versions) != {old_configs.CFGVERSION}:
+            self.fail("slot versions after an edit: %s (%d bytes)" % (versions, len(after)))
+        else:
+            self.log("ok format version set in every slot")
+
+        # A slot with a REU image whose program doesn't exist: the image
+        # goes over the slots in the REU, the menu must read them again
+        if any(n.upper() == "E2ETEST" for n in self.u.list_dir("/" + st) or []):
+            raise StepFailed("%s already exists; not touching it" % folder)
+        self.u.make_dir(folder)
+        try:
+            self.u.write_file(folder + "/E2E.REU", b"\x55" * 0x20000)
+            path = ("/%s/E2ETEST/" % st.lower()).encode()
+            slots = old_configs.current_slots([
+                {"menu": b"REU AND NOTHING", "path": path, "file": b"NOTHERE.PRG",
+                 "command": old_configs.COMMAND_REU | 0x10, "reu_path": path,
+                 "reu_image": b"E2E.REU", "reusize": 0},
+                {"menu": b"KEEP ME", "file": b"KEEP", "device": 8},
+                {"menu": b"DELETE ME", "file": b"GONE", "device": 8}])
+            put(cfg4, slots)
+            self.start()
+            self.keys_until(["0"], lambda s: s.contains("Program not found"), "the error",
+                            timeout=30.0, stable=False)
+            self.keys(["space"], "Make your choice.", row=24, timeout=20.0)
+            self.keys(["f3"], "Edit/Re-order/Delete", row=1)
+            self.keys(["f5"], "Choose menu slot to be deleted.")
+            self.keys(["2"], "Are you sure? Y/N")
+            self.keys_until(["y"], lambda s: s.contains("Edit/Re-order/Delete", 1), "slot 2 deleted", timeout=10.0)
+            self.keys(["f7"], "Make your choice.", row=24, timeout=20.0)
+            after = self.slot_file(st)
+            size = old_configs.CUR_SLOT
+            expected = slots[:2 * size] + bytes([old_configs.CFGVERSION]) + bytes(size - 1) + slots[3 * size:]
+            if after != expected:
+                self.fail("slots after a failed program start: slot 1 is %r, %d bytes differ"
+                          % (f(after, 1, "menu"), sum(a != b for a, b in zip(after, expected))))
+            else:
+                self.log("ok slots kept after a failed program start with a REU image")
+        finally:
+            self.u.delete_file(folder + "/E2E.REU")
+            self.u.remove_dir(folder)
 
     def run_steps(self):
         # First start: no config or slot files, so defaults are written.

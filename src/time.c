@@ -726,6 +726,6 @@ void edittimeconfig()
 
     if (changesmade == 1)
     {
-        writeconfigfile();
+        fc3_callret(3, writeconfigfile, 1);
     }
 }

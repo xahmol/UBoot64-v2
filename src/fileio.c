@@ -86,6 +86,15 @@ void CheckStatus(const char *message)
   }
 }
 
+// File names while a new file is written, see replace_file()
+char configtempname[11] = "dmbcfg.new";
+char slottempname[11] = "dmbslt.new";
+
+// The firmware's status for a file that isn't there (FR_NO_FILE in its
+// file_system.cc, the same text since at least 3.7). Lower case here:
+// petscii.h's charmap makes it the upper case ASCII the firmware sends.
+#define FILE_MISSING (strcmp((const char *)uii_status, "file doesn't exist") == 0)
+
 char resolve_storage_path(void)
 // Find the storage device for the config and slot files. The devices
 // present come from one listing of the Ultimate's root directory
@@ -96,7 +105,9 @@ char resolve_storage_path(void)
 // Sets configpath to the first device where the config file already
 // exists, or -- if none has it -- the first device present, so callers
 // can create fresh files there.
-// Output: 2 = existing config found, 1 = no config found but a device is
+// Output: 3 = there may be a config file, but it can't be opened (status in
+//         uii_status, device in configpath),
+//         2 = existing config found, 1 = no config found but a device is
 //         present (configpath set to it), 0 = no device present at all.
 {
   char drives[UII_MAX_DRIVES][UII_DRIVE_PATH_LEN];
@@ -132,12 +143,23 @@ char resolve_storage_path(void)
         firstpresent = x;
       }
       uii_open_file(0x01, configfilename);
-      if (strcmp((const char *)uii_status, "00,ok") == 0)
+      if (FILE_MISSING)
+      {
+        // Interrupted between delete and rename (replace_file())?
+        uii_rename_file(configtempname, configfilename);
+        if (!UII_SUCCESS)
+        {
+          continue;
+        }
+        uii_open_file(0x01, configfilename);
+      }
+      strcpy(configpath, drives[x]);
+      if (UII_SUCCESS)
       {
         uii_close_file();
-        strcpy(configpath, drives[x]);
         return 2;
       }
+      return 3; // Never take this for "no config": defaults would replace it
     }
   }
 
@@ -274,8 +296,84 @@ void save_slot_to_reu(char number)
   uboot_reu_store(address, (char *)&Slot, sizeof(Slot));
 }
 
-void write_slotsfile(char verbose)
-// Function to write slots file
+// The config and slot file functions are in bank 3: bank 0 is full. From
+// bank 0 call them with fc3_call(3, f), from bank 1 with
+// fc3_callret(3, f, 1).
+#pragma code(bcode3)
+#pragma data(bdata3)
+
+__noinline static void slot_progress(const char *format, long count, char verbose)
+// Show progress on line 8, or the spinner with start-up messages off
+// Input: format - text with one %ld; count - its value
+//        verbose - 0 = show nothing
+{
+  if (!verbose)
+  {
+    return;
+  }
+  if (cfg.verbose)
+  {
+    cwin_cursor_move(&cw, 0, 8);
+    cwin_console_printf(&cw, cfg.colors.text, format, count);
+  }
+  else
+  {
+    spinning(25, 3, verbosecounter++);
+  }
+}
+
+__noinline static void file_problem(const char *what, const char *advice)
+// Report a problem with a config or slot file and exit to BASIC
+{
+  cwin_console_printf(&cw, cfg.colors.error, "\n%s\n", what);
+  cwin_console_printf(&cw, cfg.colors.text, "Status: %s\n", uii_status);
+  uii_abort();
+  errorexit(advice);
+}
+
+__noinline static void replace_file(char *tempname, char *name, long size)
+// Put a completely written new file in place of the old one. The old file
+// is deleted only when the new one has its full size: the firmware's write
+// command answers "00,OK" on a full disk too (it ignores a short write).
+// When this is interrupted between the delete and the rename, the next
+// start renames the new file (resolve_storage_path(), load_slots()).
+// Input: tempname - the new file, closed; name - its final name
+//        size - the bytes it must have
+{
+  long count = 0;
+  unsigned got;
+  unsigned bytesread;
+
+  uii_open_file(0x01, tempname);
+  if (UII_SUCCESS)
+  {
+    do
+    {
+      got = 0;
+      uii_read_file(0x7000);
+      while (uii_isdataavailable() || uii_ismoredataavailable())
+      {
+        bytesread = uii_readdata();
+        uii_accept();
+        got += bytesread;
+      }
+      count += got;
+    } while (got && count <= size);
+    uii_close_file();
+  }
+  if (count != size)
+  {
+    uii_delete_file(tempname);
+    file_problem("Saving failed. Is the disk full?", "Your old file is unchanged.");
+  }
+
+  uii_delete_file(name); // Fails when there is none yet: fine
+  uii_rename_file(tempname, name);
+  CheckStatus("renaming the new file");
+}
+
+__noinline static void store_slots(char verbose)
+// Write the slots in the REU to the slot file
 // Input: verbose - if non-zero, print status messages
 {
   long count = SLOT_REU_START;
@@ -285,28 +383,16 @@ void write_slotsfile(char verbose)
 
   // Go to proper dir
   uii_change_dir(configpath);
+  CheckStatus("opening the storage device");
 
-  // Delete old config file as I can not (yet) get overwrite to work
-  uii_delete_file(slotfilename);
+  uii_delete_file(slottempname); // Left over from an interrupted save
+  uii_open_file(0x06, slottempname);
+  CheckStatus("creating the slot file");
 
   // UCI data queue is 512 bytes max; SAVE_BUF_SIZE (500) keeps each write within that limit
-  uii_open_file(0x06, slotfilename);
-
   while (count < end)
   {
-    if (verbose)
-    {
-      if(cfg.verbose)
-      {
-        cwin_cursor_move(&cw, 0, 8);
-        cwin_console_printf(&cw, cfg.colors.text, "Writing slot data at %ld.", count);
-      }
-      else
-      {
-        spinning(25, 3, verbosecounter++);
-      }
-    }
-    memset(save_buffer, 0, sizeof(save_buffer));
+    slot_progress("Writing slot data at %ld.", count, verbose);
     if (end - count < SAVE_BUF_SIZE)
     {
       save_length = end - count;
@@ -314,28 +400,46 @@ void write_slotsfile(char verbose)
     uboot_reu_load(count, save_buffer, save_length);
     uii_write_file(save_buffer, save_length);
     CheckStatus("writing slots");
-    count += SAVE_BUF_SIZE;
+    count += save_length;
   }
 
   uii_close_file();
+  CheckStatus("closing the slot file");
+  replace_file(slottempname, slotfilename, end - SLOT_REU_START);
 }
 
-void read_slotsfile(unsigned char verbose)
-// Function to read slots file
+void write_slotsfile(void)
+// Save the slots, without status messages
+{
+  store_slots(0);
+}
+
+__noinline static void load_slots(char verbose)
+// Read the slot file into the REU, or create it when there is none.
+// Exits to BASIC when it can't be read completely.
 // Input: verbose - if non-zero, print status messages
 {
   char x;
   long count = SLOT_REU_START;
   long end = SLOT_REU_START + (sizeof(Slot) * SLOTS);
   unsigned bytesread;
+  unsigned got;
 
   // Go to proper dir
   uii_change_dir(configpath);
 
   uii_open_file(0x01, slotfilename);
+  if (FILE_MISSING)
+  {
+    // Interrupted between delete and rename (replace_file())?
+    uii_rename_file(slottempname, slotfilename);
+    if (UII_SUCCESS)
+    {
+      uii_open_file(0x01, slotfilename);
+    }
+  }
 
-  // Check if a file already exists, otherwise create new one
-  if (strcmp((const char *)uii_status, "00,ok") != 0)
+  if (FILE_MISSING)
   {
     // Create slot with default values
     memset(&Slot, 0, sizeof(Slot));
@@ -346,48 +450,25 @@ void read_slotsfile(unsigned char verbose)
 
     for (x = 0; x < SLOTS; ++x)
     {
-      // Debug
-      //sprintf(Slot.path, "Path %2u", x);
-      //sprintf(Slot.menu, "Menu %2u", x);
-      //sprintf(Slot.file, "File %2u", x);
-      //sprintf(Slot.cmd, "Cmd %2u", x);
-      //sprintf(Slot.reu_image, "REU %2u", x);
-      //sprintf(Slot.reu_path, "REUPath %2u", x);
-      //Slot.reusize = x;
-      //Slot.runboot = x;
-      //Slot.device = x;
-      //Slot.command = 0;
-      //sprintf(Slot.image_a_path, "ImgAPath %2u", x);
-      //sprintf(Slot.image_a_file, "ImgAFile %2u", x);
-      //Slot.image_a_id = 8;
-      //sprintf(Slot.image_b_path, "ImgBPath %2u", x);
-      //sprintf(Slot.image_b_file, "ImgBFile %2u", x);
-      //Slot.image_b_id = 9;
-      // End of debug
-
-      if (verbose)
-      {
-        if(cfg.verbose)
-        {
-          cwin_cursor_move(&cw, 0, 8);
-          cwin_console_printf(&cw, cfg.colors.text, "Creating slot %2d", x + 1);
-        }
-        else
-        {
-          spinning(25, 3, verbosecounter++);
-        } 
-      }
+      slot_progress("Creating slot %2ld", x + 1, verbose);
       save_slot_to_reu(x);
     }
     cwin_fill_rect_raw(&cw, 0, 8, 40, 1, SC_SPACE, cfg.colors.text);
-    write_slotsfile(1);
-    uii_close_file();
+    store_slots(verbose);
     return;
   }
 
-  // UCI returns data in chunks up to DATA_QUEUE_SZ (512); drain until full file is read
-  while (count < end)
+  // Any other error: there is a slot file, so don't write a new one over it
+  if (!UII_SUCCESS)
   {
+    file_problem("Can't open the slot file dmbslt.cfg.", "Nothing was changed.");
+  }
+
+  // UCI returns data in chunks up to DATA_QUEUE_SZ (512); drain until full
+  // file is read. A pass without data is the end of the file.
+  do
+  {
+    got = 0;
     uii_read_file(sizeof(Slot) * SLOTS);
 
     while (uii_isdataavailable() || uii_ismoredataavailable())
@@ -395,50 +476,80 @@ void read_slotsfile(unsigned char verbose)
       bytesread = uii_readdata();
       uii_accept();
       CheckStatus("reading slots");
-      uboot_reu_store(count, uii_data, bytesread);
-      count += bytesread;
-      if (verbose)
+      if (count + bytesread > end)
       {
-        if(cfg.verbose)
-        {
-          cwin_cursor_move(&cw, 0, 8);
-          cwin_console_printf(&cw, cfg.colors.text, "Reading slot data to %ld.", count);
-        }
-        else
-        {
-          spinning(25, 3, verbosecounter++);
-        }
+        bytesread = end - count;
       }
+      if (bytesread)
+      {
+        uboot_reu_store(count, uii_data, bytesread);
+        count += bytesread;
+        got += bytesread;
+      }
+      slot_progress("Reading slot data to %ld.", count, verbose);
+    }
+  } while (got && count < end);
+
+  uii_close_file();
+
+  if (count != end)
+  {
+    // Slot files of older formats are shorter too, but those come with an
+    // older config file, which convert_old_files() handles before this
+    file_problem("The slot file dmbslt.cfg is incomplete\nor has an older format.",
+                 "Put back a good copy, or delete it to\nstart with empty slots.");
+  }
+
+  // Up to v4.0.0 a deleted slot got format version 0, also after it was
+  // filled again
+  for (x = 0; x < SLOTS; ++x)
+  {
+    get_slot_from_reu(x);
+    if (Slot.cfgvs == 0)
+    {
+      Slot.cfgvs = CFGVERSION;
+      save_slot_to_reu(x);
     }
   }
 
-  uii_close_file();
-
   get_slot_from_reu(0);
-
-  if (Slot.cfgvs < CFGVERSION)
+  if (Slot.cfgvs != CFGVERSION)
   {
-    cwin_console_printf(&cw, cfg.colors.text, "\nOld slot file format.");
-    cwin_console_printf(&cw, cfg.colors.text, "\nRun uboot_upd12.prg (v1) or");
-    cwin_console_printf(&cw, cfg.colors.text, "\nuboot_upd23.prg (v2) first.");
-    errorexit("");
+    file_problem("The slot file dmbslt.cfg has another\nformat.", "Put back a good copy, or delete it to\nstart with empty slots.");
   }
 }
 
-void writeconfigfile()
+void read_slotsfile_verbose(void)
+// Read the slot file at start-up, with status messages
+{
+  load_slots(1);
+}
+
+void read_slotsfile(void)
+// Read the slot file again, without status messages
+{
+  load_slots(0);
+}
+
+void writeconfigfile(void)
 // Function to write config file
 {
-  // Delete old config file as I can not (yet) get overwrite to work
-  uii_delete_file(configfilename);
-  uii_open_file(0x06, configfilename);
+  uii_change_dir(configpath);
+  CheckStatus("opening the storage device");
+  uii_delete_file(configtempname); // Left over from an interrupted save
+  uii_open_file(0x06, configtempname);
+  CheckStatus("creating the config file");
   uii_write_file((char *)&cfg, sizeof(cfg));
   CheckStatus("writing config");
   uii_close_file();
+  replace_file(configtempname, configfilename, sizeof(cfg));
 }
 
-void readconfigfile()
+void readconfigfile(void)
 // Function to read config file
 {
+  unsigned bytesread;
+
   // Go to proper dir
   uii_change_dir(configpath);
 
@@ -446,7 +557,7 @@ void readconfigfile()
   uii_open_file(0x01, configfilename);
 
   // Write a config file with default values if no file is found
-  if (strcmp((const char *)uii_status, "00,ok") != 0)
+  if (FILE_MISSING)
   {
     if(cfg.verbose)
     {
@@ -462,25 +573,30 @@ void readconfigfile()
     return;
   }
 
+  // Any other error: there is a config file, so don't write defaults over it
+  if (!UII_SUCCESS)
   {
-    unsigned bytesread;
-
-    uii_read_file(sizeof(cfg));
-    CheckStatus("reading config");
-    bytesread = uii_readdata();
-    uii_accept();
-
-    // Read variables from read data. Older config files may be shorter than
-    // the current struct (additive fields appended since); copy only the
-    // bytes actually read, so newly added tail fields keep the defaults
-    // mainloop() set before this call (e.g. the NTP servers 2 and 3) instead
-    // of picking up stale bytes left over in uii_data from a previous UCI
-    // call. Only called once at start-up, right after those defaults.
-    memcpy(&cfg, uii_data, min((unsigned)sizeof(cfg), bytesread));
+    file_problem("Can't open the config file dmbcfg.cfg.", "Nothing was changed.");
   }
+
+  uii_read_file(sizeof(cfg));
+  CheckStatus("reading config");
+  bytesread = uii_readdata();
+  uii_accept();
+
+  // Read variables from read data. Older config files may be shorter than
+  // the current struct (additive fields appended since); copy only the
+  // bytes actually read, so newly added tail fields keep the defaults
+  // mainloop() set before this call (e.g. the NTP servers 2 and 3) instead
+  // of picking up stale bytes left over in uii_data from a previous UCI
+  // call. Only called once at start-up, right after those defaults.
+  memcpy(&cfg, uii_data, min((unsigned)sizeof(cfg), bytesread));
 
   // An old (or unknown) format is converted later in mainloop(), after
   // REU detection: convert_old_files() (src/convert.c, bank 3) needs the
   // REU, and re-reads the old file itself.
   uii_close_file();
 }
+
+#pragma code(code)
+#pragma data(data)

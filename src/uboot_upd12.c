@@ -255,6 +255,7 @@ void read_old_configfile()
 // Function to read old config file and update to new format
 {
     char x;
+    unsigned bytesread;
 
     uii_open_file(0x01, configfilename);
 
@@ -267,8 +268,15 @@ void read_old_configfile()
 
     uii_read_file(sizeof(utilbuffer));
     CheckStatus("reading config");
-    uii_readdata();
+    bytesread = uii_readdata();
     uii_accept();
+
+    // Only a v1 file may be converted: a newer one would be damaged
+    if (bytesread < sizeof(utilbuffer) || uii_data[0] != 1)
+    {
+        uii_close_file();
+        error("\nThe config file is not a v1 config file.\nNothing was changed. UBoot64 itself\nconverts older files when it starts.");
+    }
 
     // Read variables from read data
     cfg.timeon = uii_data[1];
@@ -296,6 +304,7 @@ void read_old_slotsfile()
     long count = OLDSLOT_BUFFER_START;
     long end = count + (sizeof(OldSlot) * SLOTS);
     unsigned bytesread;
+    unsigned got;
     char ypos;
 
     // Go to proper dir
@@ -313,9 +322,12 @@ void read_old_slotsfile()
     ypos = cw.cy + 1;
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading %lu to %lu", count, end);
 
-    while (count < end)
+    // A pass without data is the end of the file. Asks for more than the
+    // file should have, so that a larger one shows.
+    do
     {
-        uii_read_file(sizeof(OldSlot) * SLOTS);
+        got = 0;
+        uii_read_file(0x7800);
 
         while (uii_isdataavailable() || uii_ismoredataavailable())
         {
@@ -324,12 +336,19 @@ void read_old_slotsfile()
             CheckStatus("reading slots");
             reu_store(count, uii_data, bytesread);
             count += bytesread;
+            got += bytesread;
             cwin_cursor_move(&cw, 0, ypos);
             cwin_console_printf(&cw, VCOL_YELLOW, "Reading slot data to %lu.", count);
         }
-    }
+    } while (got && count <= end);
 
     uii_close_file();
+
+    // Exactly a v1 slot file, or nothing is changed
+    if (count != end)
+    {
+        error("\nThe slots file is not a v1 slots file.\nNothing was changed.");
+    }
 
     cwin_cursor_newline(&cw);
 }
@@ -539,10 +558,6 @@ int main(void)
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading old config file...");
     read_old_configfile();
 
-    // Write new config file
-    cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new config file...");
-    writeconfigfile();
-
     // Read old slots file to buffer REU memory
     cwin_console_printf(&cw, VCOL_YELLOW, "\nReading old slots file...");
     read_old_slotsfile();
@@ -556,6 +571,11 @@ int main(void)
     cwin_cursor_move(&cw, 0, cw.cy + 1);
     cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new slots file...");
     write_slotsfile();
+
+    // The config file last: it tells the format
+    cwin_cursor_move(&cw, 0, cw.cy + 1);
+    cwin_console_printf(&cw, VCOL_YELLOW, "\nWriting new config file...");
+    writeconfigfile();
 
     // Close
     cwin_cursor_move(&cw, 0, cw.cy + 1);
