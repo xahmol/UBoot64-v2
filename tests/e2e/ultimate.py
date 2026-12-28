@@ -213,6 +213,12 @@ class VicStream:
     followed by 4 lines of 384 pixels, two pixels per byte, the left
     pixel in the low nibble. A PAL frame is 272 lines.
 
+    The stream is started with palette=1 (firmware 3.16): the palette in
+    use then comes as packets of 60 bytes with encoding 1, 16 x RGB after
+    the header, at once, every second and at each change. `palette` is the
+    last one received, None without (older firmware). Packet format as in
+    GeoUltra's tools/dev/u64shot.py, from the firmware's data_streamer.cc.
+
     The stream goes to a multicast group, as the firmware's own default
     does: a unicast destination needs the device to resolve this host's
     address first, which fails intermittently with "Network Host
@@ -230,6 +236,7 @@ class VicStream:
         self.port = port
         self.source = socket.gethostbyname(ultimate.host)
         self.sock = None
+        self.palette = None
 
     def __enter__(self):
         local = self.u.local_address()
@@ -240,8 +247,32 @@ class VicStream:
         self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                              socket.inet_aton(self.GROUP) + socket.inet_aton(local))
         self.sock.settimeout(2.0)
-        self.u._json("PUT", "/v1/streams/video:start", {"ip": "%s:%d" % (self.GROUP, self.port)})
+        target = {"ip": "%s:%d" % (self.GROUP, self.port)}
+        try:
+            self.u._json("PUT", "/v1/streams/video:start", dict(target, palette="1"))
+        except UltimateError:  # firmware before 3.16
+            self.u._json("PUT", "/v1/streams/video:start", target)
         return self
+
+    def _take_palette(self, data):
+        """Keep the palette when `data` is a palette packet; True if it is one."""
+        if struct.unpack_from("<H", data, 10)[0] != 1 or len(data) < self.HEADER + 48:
+            return False
+        rgb = data[self.HEADER:self.HEADER + 48]
+        self.palette = [tuple(rgb[i:i + 3]) for i in range(0, 48, 3)]
+        return True
+
+    def read_palette(self, wait=2.5):
+        """The palette in use as 16 (r, g, b); None when none comes."""
+        deadline = time.monotonic() + wait
+        while self.palette is None and time.monotonic() < deadline:
+            try:
+                data, addr = self.sock.recvfrom(2048)
+            except socket.timeout:
+                break
+            if addr[0] == self.source and len(data) >= self.HEADER:
+                self._take_palette(data)
+        return self.palette
 
     def __exit__(self, *exc):
         try:
@@ -265,6 +296,8 @@ class VicStream:
                 raise UltimateError("%s: got %d of %d video frames" % (self.u.host, len(frames), count))
             data, addr = self.sock.recvfrom(2048)
             if addr[0] != self.source or len(data) < self.HEADER:
+                continue
+            if self._take_palette(data):
                 continue
             _, frame, line, width, per_packet, bpp, _ = struct.unpack_from("<HHHHBBH", data)
             if width != self.WIDTH or bpp != 4:

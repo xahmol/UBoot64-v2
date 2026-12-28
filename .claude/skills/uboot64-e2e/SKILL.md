@@ -49,3 +49,8 @@ Reference: tests/e2e/README.md; machines: CLAUDE.md "Hardware testing".
   (3.15a did).
 - Rule: restore or empty the drive first, then delete (`boot_steps()`).
 - Source: run of 2026-12-28 on the U64-II.
+
+## Lines prepared on the BASIC screen
+- Case: a slot's command ran, its program didn't (v4.0.0 and before): BASIC prints
+  an empty line and READY. after a command, so the next line belongs three rows down.
+- Rule: test a slot with a command, not only without (`command_step`).

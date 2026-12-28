@@ -5,10 +5,12 @@
 // https://www.idreamtin8bits.com/
 //
 // Slots that start a program from an Ultimate path (UCI mode, slot flag
-// COMMAND_UCIPRG): the file is loaded into the REU here, and fc3_exit()
-// (include/fc3.c, resident at $C000) copies it into C64 memory after the
-// BASIC cold start, then RUN is typed. Without a drive or the IEC bus, so
-// on every Ultimate. Cartridge bank 3, called from runbootfrommenu()
+// COMMAND_UCIPRG): the firmware is asked to start it through the REST API
+// (uciprg_request()). When it can't, the file is loaded into the REU here,
+// and fc3_exit() (include/fc3.c, resident at $C000) copies it into C64
+// memory after the BASIC cold start, then RUN is typed. Both without a
+// drive or the IEC bus. Also slots that start a cartridge file
+// (COMMAND_UCICRT). Cartridge bank 3, called from runbootfrommenu()
 // (bank 1) with fc3_callret().
 //
 // The code can be used freely as long as you retain
@@ -140,6 +142,8 @@ static void uciprg_execute(void)
     {
         strncpy(execute_commands + pos, Slot.cmd, 80);
         pos += strlen(Slot.cmd);
+        execute_commands[pos++] = 0x0d; // RUN three rows down, see execute()
+        execute_commands[pos++] = 0x0d;
         execute_commands[pos++] = 0x0d;
         numberenter++;
     }
@@ -152,24 +156,32 @@ static void uciprg_execute(void)
     fc3_exit();
 }
 
-void uciprg_boot(void)
-// Start the slot's program from its Ultimate path. Returns only on an
-// error (reported; the caller goes back to the menu).
-{
-    if (uciprg_stage())
-    {
-        uciprg_execute();
-    }
-}
-
 // ASCII texts for the web request (petscii.h's charmap would swap the case)
 #pragma charmap(97, 97, 26)
 #pragma charmap(65, 65, 26)
 static const char crt_url[] = "http://127.0.0.1/v1/runners:run_crt?file=";
+static const char prg_url[] = "http://127.0.0.1/v1/runners:run_prg?file=";
 static const char crt_magic[] = "C64 CARTRIDGE   ";
+static const char settings_ext[] = "cfgusr";
 static const char hexdigits[] = "0123456789ABCDEF";
 #pragma charmap(97, 65, 26)
 #pragma charmap(65, 97, 26)
+
+static char same_name(const char *a, const char *b, char len)
+// Compare len (1-255) characters of two ASCII paths, any case
+// Output: 1 = the same
+{
+    char x;
+
+    for (x = 0; x < len; x++)
+    {
+        if ((a[x] | 0x20) != (b[x] | 0x20))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 static char *url_append(char *to, const char *end, const char *from)
 // Add a path to a URL, with every character that isn't a letter, a digit or
@@ -201,6 +213,153 @@ static char *url_append(char *to, const char *end, const char *from)
     return to;
 }
 
+static char request_create(const char *base)
+// Make the web request PUT <base><path of the slot's file>
+// Input:  base - URL up to the path (crt_url or prg_url)
+// Output: handle of the request header, or UII_HTTP_NO_HANDLE (path too
+//         long, or no free handle)
+{
+    char *end = uii_data + DATA_QUEUE_SZ; // The URL is built in uii_data; the library copies it
+    char *url;
+
+    strcpy(uii_data, base);
+    url = url_append(uii_data + strlen(uii_data), end, Slot.path);
+    url = url_append(url, end, Slot.file);
+    if (!url)
+    {
+        uii_status[0] = 0;
+        return UII_HTTP_NO_HANDLE;
+    }
+    return uii_http_header_create(HTTP_VERB_PUT, uii_data);
+}
+
+static char other_settings(void)
+// Whether the firmware would apply a settings file that the slot doesn't
+// want: it always takes <program>.cfg, else <program>.usr, next to the
+// program. Leaves the slot's directory as the current one.
+// Output: 1 = there is such a file, and UBoot64's program settings are off
+//         or the slot has another file of its own; 0 = no conflict
+{
+    char *name = linebuffer;
+    char *own;
+    char x;
+    char len = strlen(Slot.file);
+
+    if (cfg.apply_cfg && !Slot.settings[0])
+    {
+        return 0;
+    }
+    uii_change_dir(Slot.path);
+    strcpy(name, Slot.file); // ends in .prg, see is_prg_file()
+    for (x = 0; x < 2; x++)
+    {
+        memcpy(name + len - 3, x ? settings_ext + 3 : settings_ext, 3);
+        uii_open_file(0x01, name);
+        if (UII_SUCCESS)
+        {
+            uii_close_file();
+            // The slot's own file: a full path. The same one is fine
+            // (upper and lower case are the same on the Ultimate's disks).
+            own = Slot.settings;
+            x = strlen(Slot.path);
+            if (!cfg.apply_cfg || strlen(own) != (unsigned)x + len)
+            {
+                return 1;
+            }
+            return !same_name(own, Slot.path, x) || !same_name(own + x, name, len);
+        }
+    }
+    return 0;
+}
+
+static void uciprg_request(void)
+// Have the firmware load and start the slot's program itself, through the
+// Ultimate's REST API as in ucicrt_boot(): PUT /v1/runners:run_prg. It
+// needs no REU, also takes programs below $0800, and the firmware's own
+// boot cartridge replaces this one, so Ultimate Audio stays available
+// unless the cartridge in the Ultimate's settings (put back afterwards)
+// blocks it (GitHub #25).
+// The firmware can only load to the address in the file and type RUN, and
+// it applies <program>.cfg by itself (other_settings()). For a slot that
+// asks for something else this does nothing.
+// Output: returns only when the program wasn't started; the caller then
+//         loads it through the REU, which also reports a missing file
+{
+    char handle;
+    char len;
+
+    if (Slot.cmd[0])
+    {
+        return;
+    }
+    uii_http_identify();
+    if (!UII_HTTP_OK)
+    {
+        return; // Firmware before 3.15
+    }
+    if (other_settings())
+    {
+        return;
+    }
+
+    uii_change_dir(Slot.path);
+    if (UII_SUCCESS)
+    {
+        uii_open_file(0x01, Slot.file);
+    }
+    if (!UII_SUCCESS)
+    {
+        return;
+    }
+    uii_read_file(2);
+    len = uii_readdata();
+    if (!read_status_ok())
+    {
+        len = 0;
+    }
+    handle = uii_data[0]; // load address
+    len = (len == 2 && ((Slot.runboot & EXEC_COMMA1) || (handle == 0x01 && uii_data[1] == 0x08)));
+    uii_close_file();
+    if (!len)
+    {
+        return;
+    }
+
+    handle = request_create(prg_url);
+    if (handle == UII_HTTP_NO_HANDLE)
+    {
+        return;
+    }
+    if (Slot.runboot & EXEC_DEMO)
+    {
+        DoDemoMode();
+        Slot.runboot &= ~EXEC_DEMO; // Done, also for the way through the REU
+    }
+    // The machine is stopped before the firmware changes the cartridge, so
+    // this may run from the ROM (unlike crt_request())
+    uii_http_exchange_raw(handle, UII_HTTP_NO_BODY);
+    uii_readdata();
+    uii_readstatus();
+    uii_accept();
+    if (uii_http_status_code() == 200)
+    {
+        delay(5); // Accepted: the restart may still come
+    }
+    uii_http_header_free(handle);
+}
+
+void uciprg_boot(void)
+// Start the slot's program from its Ultimate path: by the firmware when
+// that does what the slot asks, else through the REU. Returns only on an
+// error (reported; the caller goes back to the menu).
+{
+    uciprg_request();
+    if (uciprg_stage())
+    {
+        uciprg_execute();
+    }
+}
+
 void ucicrt_boot(void)
 // Start the slot's cartridge file (.crt) from its Ultimate path (GitHub
 // #26). The C64 can't do that itself: it asks the Ultimate's own REST API,
@@ -209,8 +368,6 @@ void ucicrt_boot(void)
 // is copied to flash. The machine restarts with that cartridge, so this
 // returns only on an error (reported; the caller goes back to the menu).
 {
-    char *end = uii_data + DATA_QUEUE_SZ; // The URL is built in uii_data; the library copies it
-    char *url;
     char handle;
     char x;
     int code;
@@ -248,19 +405,10 @@ void ucicrt_boot(void)
     }
     uii_close_file();
 
-    strcpy(uii_data, crt_url);
-    url = url_append(uii_data + strlen(uii_data), end, Slot.path);
-    url = url_append(url, end, Slot.file);
-    if (!url)
-    {
-        uii_status[0] = 0;
-        uciprg_fail("The path of the file is too long.");
-        return;
-    }
-    handle = uii_http_header_create(HTTP_VERB_PUT, uii_data);
+    handle = request_create(crt_url);
     if (handle == UII_HTTP_NO_HANDLE)
     {
-        uciprg_fail("The web request can't be made.");
+        uciprg_fail("The web request can't be made (the\npath of the file may be too long).");
         return;
     }
     crt_request(handle);

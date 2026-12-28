@@ -335,6 +335,7 @@ class DeviceRun:
         self.convert_from_backup_step(st, put)
         self.edit_cancel_step(st, put)
         self.crt_step(st, put)
+        self.command_step(st, put)
         self.browser_state_step(st, put)
 
         for _, n in self.config_files() + self.config_files(CONVERT_BACKUPS):
@@ -656,9 +657,11 @@ class DeviceRun:
 
     def uci_prg_step(self, folder):
         """A program from an Ultimate path (UCI mode slot): RETURN on a .prg
-        in the browser makes slot 1, which loads it via the REU at boot. A
-        40 KB program (copied over UBoot64's own RAM) printing a text, and
-        E2EUCI.CFG next to it, applied automatically."""
+        in the browser makes slot 1. The firmware starts it (its boot
+        cartridge shows SEARCHING FOR); with a BASIC command in the slot it
+        is loaded via the REU. A 40 KB program (copied over UBoot64's own
+        RAM) printing a text, and E2EUCI.CFG next to it, applied
+        automatically."""
         cat, item = "Printer Settings", "Ink density"
         self.u.write_file(folder + "/E2EUCI.PRG", d64.big_basic_prg("E2E UCI OK", 40000))
         self.u.write_file(folder + "/E2EUCI.CFG", b"[Printer Settings]\nInk density=Squares\n")
@@ -677,15 +680,47 @@ class DeviceRun:
                 self.fail("UCI program: slot 1 is %r, command %d" % (f(slots, 1, "file"), f(slots, 1, "command")))
                 return
             self.keys_until(["1"], lambda s: not s.contains("Make your choice.", 24), "the boot", stable=False)
-            self.wait_for(lambda s: s.contains("e2e uci ok"), "the program's output", timeout=60.0, stable=False)
+            s = self.wait_for(lambda s: s.contains("e2e uci ok"), "the program's output", timeout=60.0, stable=False)
+            if not s.contains("searching for"):
+                self.fail("UCI program: not started by the firmware, but via the REU")
             value = self.u.get_config(cat, item)
             if value != "Squares":
                 self.fail("UCI program: %s is %r, expected 'Squares' (E2EUCI.CFG)" % (item, value))
             else:
-                self.log("ok UCI program: 40 KB PRG from an Ultimate path ran, its .cfg applied")
+                self.log("ok UCI program: 40 KB PRG started by the firmware, its .cfg applied")
+            # The same slot with a BASIC command: only the REU way types it
+            size, (off, _) = old_configs.CUR_SLOT, old_configs.SLOT["cmd"]
+            changed = bytearray(slots)
+            changed[size + off:size + off + 11] = b"POKE53280,5"
+            self.u.write_file("/%s/DMBSLT.CFG" % folder.strip("/").split("/")[0], bytes(changed))
+            self.start()
+            self.keys_until(["1"], lambda s: not s.contains("Make your choice.", 24), "the boot", stable=False)
+            s = self.wait_for(lambda s: s.contains("e2e uci ok"), "the program's output", timeout=60.0, stable=False)
+            if s.contains("searching for") or not s.contains("poke53280,5"):
+                self.fail("UCI program: the slot's BASIC command was not run")
+            else:
+                self.log("ok UCI program: with a BASIC command loaded via the REU")
+            # Another settings file of its own: the firmware would apply
+            # E2EUCI.CFG over it, so also through the REU
+            changed = bytearray(slots)
+            off = old_configs.SLOT["settings"][0]
+            own = (folder + "/OWN2.CFG").encode()
+            changed[size + off:size + off + len(own) + 1] = own + b"\0"
+            self.u.write_file(folder + "/OWN2.CFG", b"[Printer Settings]\nInk density=Low\n")
+            self.u.write_file("/%s/DMBSLT.CFG" % folder.strip("/").split("/")[0], bytes(changed))
+            self.start()
+            self.keys_until(["1"], lambda s: not s.contains("Make your choice.", 24), "the boot", stable=False)
+            s = self.wait_for(lambda s: s.contains("e2e uci ok"), "the program's output", timeout=60.0, stable=False)
+            value = self.u.get_config(cat, item)
+            if s.contains("searching for") or value != "Low":
+                self.fail("UCI program: own settings file not kept (%s is %r)" % (item, value))
+            else:
+                self.log("ok UCI program: the slot's own settings file is kept")
         finally:
             self.u.delete_file(folder + "/E2EUCI.PRG")
             self.u.delete_file(folder + "/E2EUCI.CFG")
+            if "OWN2.CFG" in self.u.list_dir(folder):
+                self.u.delete_file(folder + "/OWN2.CFG")
 
     def walk_browser(self, name):
         """Move the browser's selection down to the entry `name`. A move is
@@ -1004,6 +1039,44 @@ class DeviceRun:
             if self.slot_file(st) != slots:
                 self.fail("cartridge: the slot file changed")
         finally:
+            for n in self.u.list_dir(folder) or []:
+                self.u.delete_file(folder + "/" + n)
+            self.u.remove_dir(folder)
+
+    def uci_prg_only_step(self, st, put):
+        """uci_prg_step() for --only (the full run has its own folder)."""
+        folder = self.make_test_folder(st)
+        try:
+            put(self.current_config(), old_configs.current_slots([]))
+            self.uci_prg_step(folder)
+        finally:
+            self.u.remove_dir(folder)
+
+    def command_step(self, st, put):
+        """A slot's BASIC command runs, and then its program: from a disk
+        image on drive A and from an Ultimate path (through the REU)."""
+        folder = self.make_test_folder(st)
+        drive = self.u.drives().get("a", {})
+        try:
+            self.u.write_file(folder + "/E2E.D64", d64.build("E2E", d64.basic_print_prg("E2E BOOT OK")))
+            self.u.write_file(folder + "/E2EUCI.PRG", d64.basic_print_prg("E2E UCI OK"))
+            path = (folder + "/").encode()
+            for what, text, slot in (
+                    ("drive", "e2e boot ok", {"file": b"E2E", "runboot": EXEC_MOUNT, "device": 8,
+                                              "command": old_configs.COMMAND_IMGA,
+                                              "image_a_path": path, "image_a_file": b"E2E.D64", "image_a_id": 8}),
+                    ("Ultimate path", "e2e uci ok", {"file": b"E2EUCI.PRG", "path": path, "command": 0x10})):
+                slot.update(menu=b"COMMAND", cmd=b"POKE53280,5")
+                put(self.current_config(), old_configs.current_slots([slot]))
+                self.start()
+                self.keys_until(["0"], lambda s: not s.contains("Make your choice.", 24), "the boot", stable=False)
+                s = self.wait_for(lambda s: s.contains(text), "the program's output", timeout=30.0, stable=False)
+                if not s.contains("poke53280,5") or self.u.read_memory(0xD020, 1)[0] & 15 != 5:
+                    self.fail("command (%s): not run" % what)
+                else:
+                    self.log("ok command (%s): run before the program" % what)
+        finally:
+            self.restore_drive("a", drive)
             for n in self.u.list_dir(folder) or []:
                 self.u.delete_file(folder + "/" + n)
             self.u.remove_dir(folder)

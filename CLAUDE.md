@@ -29,7 +29,7 @@ There is no automated test suite; testing is on the real U64 through c64bridge (
 - Config and slots are on the U64-II's SD card (`/sd/DMBCFG.CFG`, `/sd/DMBSLT.CFG`) and can be read and patched over FTP (`curl ftp://$ULTIP1/sd/...`, upload with `curl -T`). `ConfigStruct` offsets: timeon 1, host 2, secondsfromutc 83, verbose 87, colors 88, timeoutidx 99, iec_root_partition 100, host2 101, host3 182, apply_cfg 263 (264 bytes since v4.0.0; older 263-byte files read fine). `SlotStruct` is 1616 bytes since format v4 (1360 in v2/v3; menu at 257, reu_image 420, reu_path 471, command 730, image_a_path 731, partition 1348, settings 1349). Back up a file before patching it, and restore it after a test.
 - Test disk: `python3 tests/make_test_d64.py` builds `ubtest.d64` (locked files, invalid type, big block counts). Mount it over the Ultimate REST API: `curl -X PUT "http://$ULTIP1/v1/drives/a:set_mode?mode=1541"`, then `.../v1/drives/a:mount?image=/usb0/Dev/ubtest.d64` (the stick is on `ULTIP2` now; on the U64-II upload it to `/sd/Dev/`). Afterwards restore drive A (the user's was 1581 mode with `/usb0/Geos/gdos64.d81`; on the U64-II it is an empty 1541 since the stick moved). A raw directory can be checked in BASIC: `LOAD"$",8`, then `c64_memory save_memory $0801`..(`$2D/$2E` - 1) and decode the BASIC lines.
 - The user's config has a default slot (GEOS, REU preload). Its auto-boot timeout was set to off (2026-09-28) so tests don't start GEOS; turn it back on in F5 → F4 when wanted.
-- **Screenshots** for README.md: `tests/e2e/screenshot.py` (VIC video stream, same look as the OBS captures in `Screenshots/`); add a shot function for a new screen instead of asking the user for an OBS capture.
+- **Screenshots** for README.md: `tests/e2e/screenshot.py` (VIC video stream, same look as the OBS captures in `Screenshots/`; always with `palette=1`, so in the colours really shown, firmware 3.16); add a shot function for a new screen instead of asking the user for an OBS capture.
 - Keyboard-matrix input (firmware 3.15+): `c64_input keyboard` with `inputs` such as `["left_shift", "inst_del"]` (SHIFT-DEL/INST), `run_stop`, `restore`, `commodore` and chords, `transition: tap`; replaces the keyboard-buffer workaround above. A tap holds the key about 60 ms: wait about 0.5 s before reading the result.
 - `c64_graphics capture_frame` works from WSL2 (mirrored networking plus Hyper-V firewall rules on this PC; close OBS first) for bitmap/colour screens. `c64_system read_menu_screen` reads the Ultimate menu.
 
@@ -53,7 +53,7 @@ There is no automated test suite; testing is on the real U64 through c64bridge (
 | `src/splash.c` | 3 | Startup splash screen |
 | `src/filebrowse.c` | 2 | File browser, REU-backed directory listing |
 | `src/convert.c` | 3 | Built-in conversion of v1/v2/v3 config and slot files at start-up (#23) |
-| `src/uciprg.c` | 3 | Slots that start a .prg (via the REU) or a .crt (via the REST API) from an Ultimate path (UCI mode) |
+| `src/uciprg.c` | 3 | Slots that start a .prg (REST API, else via the REU) or a .crt (REST API) from an Ultimate path (UCI mode) |
 | `src/uboot_upd12.c` | — | Standalone v1→v2 config upgrade utility |
 | `lib/ultimate-uci-oscar64/` | 0 | UCI library (git submodule, never edit here; manual in its `docs/UCILIB_MANUAL.md`) |
 | `include/fc3.c/h` | 0 | FC3 cartridge banking control |
@@ -93,6 +93,8 @@ Not yet tested:
 2026-12-28, after the code sweep (`build/sweep/2026-12-28.md`): findings 1-6 fixed (config and slot files replaced safely, upgraders refuse other versions, slot keys 0-9/A-H only, slots read again after a failed program start). `make e2e` with the new file safety steps green on the U64-II, firmware 3.16. Not tested: a full disk, an open error other than "missing". Findings 7-16 were fixed after it for v4.1.0 (#27-#36).
 
 2026-12-28, v4.1.0 (not released yet): cartridge slots (#26) and #27-#36, tested on the U64-II, firmware 3.16. GeoUltra (its hibernated session resumed) and U64 BBC BASIC start from the user's own slots 8 and 9. Slots with a `.crt` need v4.1.0: v4.0.0 doesn't know `COMMAND_UCICRT`. Not tested: firmware 3.15 and the C64 Ultimate, a network password, the web service switched off, #29/#30 (drive change and failed directory change during a dirtrace), #31's REU read error, #34's size limit.
+
+2026-12-28, later: `.prg` slots started by the firmware (`run_prg`), else via the REU; slots with a BASIC command start their program again. `make e2e` steps green on the U64-II (3.16); Ultimate Audio found from slot C with "Cartridge" empty, not with `uboot64.crt` (#25). Not tested: a program below $0800, demo mode with `run_prg`.
 
 - Known, flagged for later (#25): no Ultimate Audio for programs started from UBoot64 (the firmware prohibits it for UBoot64's FC3 cartridge type); in the README's "Known issues".
 - Known, parked (#24, 2026-10-03): the start right after a built-in conversion (seen on both U64s) (#23) hangs now and then in the IEC scan (`iec_present()`, Kernal LISTEN/SECOND, IRQ off; about 1 in 20 such starts; never in normal starts or on the U64-II). A restart gets past it. Because of it `make e2e` fails on the Elite about 1 run in 7; check the failure is this one (timeout after "Drive B: ... 1581", "IRQ STOPPED") before chasing it.

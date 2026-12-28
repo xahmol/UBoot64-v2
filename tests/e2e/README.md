@@ -104,6 +104,8 @@ checked against the product name from the REST API instead.
 | | (`convert_from_backup_step`) | A slot file cut off by an interrupted conversion: converted from the backup (#33) |
 | | (`edit_cancel_step`) | F3: cancelled re-orders undo only that move, also after a delete (#27); RUN/STOP and an empty name keep a slot (#35) |
 | | (`crt_step`) | A generated cartridge (`crt.py`) with a long name and special characters as a slot (#26), started; a file that is no cartridge, a missing file and an unknown cartridge type are reported |
+| | (`uci_prg_only_step` with `--only`) | A loose `.prg` in a slot: started by the firmware; with a BASIC command or another settings file through the REU |
+| | (`command_step`) | A slot's BASIC command runs and then its program, from a disk image and from an Ultimate path |
 | | (`browser_state_step`) | Folders open after the partition list (#28); a failed mount is reported (#31) |
 | | F7 | Quit to BASIC (BASIC start screen) |
 

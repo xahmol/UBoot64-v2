@@ -89,6 +89,12 @@ description: UBoot64's known patterns with the Ultimate firmware - UCI statuses 
 - Rule: check the file first; send the request from bank 0 (RAM) and end in BASIC
   on such an error (`crt_request()`, `src/core.c`, #26).
 
+## run_prg: what comes after the start (3.16)
+- `run_prg` uses the firmware's own boot cartridge, then puts the configured
+  cartridge back with its limits: no Ultimate Audio when "Cartridge" is UBoot64.
+- It applies `<program>.cfg`, else `.usr`, by itself, always.
+- Rule: `other_settings()` (`src/uciprg.c`) before asking; the REU way otherwise.
+
 ## Mounting: what the firmware checks (3.16)
 - MOUNT_DISK answers "00,OK" for a file that is no disk image; a missing file
   gives an error.

@@ -854,7 +854,16 @@ Tested by the E2E boot step: `.cfg` applied, `.usr` fallback, an invalid value (
 
 ### Programs from UCI mode (bank 3, `src/uciprg.c`)
 
-A slot with `COMMAND_UCIPRG` (0x10) holds an Ultimate path (`Slot.path`, ASCII) and file (`Slot.file`). The file browser makes it from **RETURN** on a `.prg` in UCI mode (`addmountflag = 4`, via `imagebpath`/`imagebname`). At boot `runbootfrommenu()` (bank 1) calls `uciprg_boot()` with `fc3_callret(3, uciprg_boot, 1)`:
+A slot with `COMMAND_UCIPRG` (0x10) holds an Ultimate path (`Slot.path`, ASCII) and file (`Slot.file`). The file browser makes it from **RETURN** on a `.prg` in UCI mode (`addmountflag = 4`, via `imagebpath`/`imagebname`). At boot `runbootfrommenu()` (bank 1) calls `uciprg_boot()` with `fc3_callret(3, uciprg_boot, 1)`.
+
+First `uciprg_request()` asks the firmware (3.15+) to do it: `PUT /v1/runners:run_prg?file=<path>`, like the cartridges below. The firmware stops the C64, starts its own small boot cartridge, loads the file by DMA and types RUN, then puts the configured cartridge back, switched off. Differences from the REU way:
+
+- No REU, and programs below $0800 work.
+- Ultimate Audio (#25): the boot cartridge blocks nothing, but `C64::set_cartridge(NULL)` afterwards applies the limits of the cartridge in the "Cartridge" setting again. So it is available only when that isn't UBoot64 (FC3) or another type that blocks it. From the firmware source, and seen on a U64-II with 3.16 (UltimateDemo2026: found with "Cartridge" empty, not with `uboot64.crt`).
+- The firmware can't type the slot's BASIC command or load to another address, and always applies `<program>.cfg`, else `.usr`. `uciprg_request()` therefore does nothing for a slot with a command, for a file not at $0801 with ,1 off, or when `other_settings()` finds such a file that the slot doesn't want (another `Slot.settings`, or "Program .cfg files" off).
+- It runs from bank 3: the firmware stops the machine before it changes the ROM, unlike with `run_crt`.
+
+It returns when the program wasn't started, without a message. Then the REU way follows, which also reports a missing file:
 
 1. `uciprg_stage()` reads the file through the UCI into the last 64 KB of the REU (`reu_read_file()`, shared with `src/convert.c`; deliberately not `uii_load_reu_at()`/`uii_file_size()`, which would have to be linked into the full bank 0). Checks: REU ≥ 128 KB, the slot's REU preload image must leave that 64 KB free, file 3..65538 bytes, destination ($0801, or the file's own address with ,1) must fit and must not overlap $C000–$C0FF.
 2. It fills `uciprg_dma[7]` (C64 address, REU address, length — the order of the REU registers $DF02–$DF08), `uciprg_end`, `uciprg_link` and sets `uciprg_go`; `uciprg_execute()` builds the keyboard commands (the slot's command, then `RUN`) and calls `fc3_exit()`.
@@ -862,7 +871,7 @@ A slot with `COMMAND_UCIPRG` (0x10) holds an Ultimate path (`Slot.path`, ASCII) 
 
 `fc3_callret()` (bank 0, RAM) is `fc3_call()` that maps the caller's bank back afterwards, for calls from a banked ROM into another bank that return. It must be `__noinline`: inlined into the bank 1 caller, the bank switch ran from bank 1's ROM and crashed (§12.2).
 
-Tested by the E2E step "UCI program": a 40 KB BASIC program (copied over UBoot64's own RAM) added with RETURN in the browser, booted, its output checked, and its `.cfg` applied.
+Tested by the E2E step "UCI program": a 40 KB BASIC program (copied over UBoot64's own RAM) added with RETURN in the browser, started by the firmware (`SEARCHING FOR` on the screen), its output checked and its `.cfg` applied; then the same slot with a BASIC command, through the REU.
 
 ### Cartridges from UCI mode (bank 3, `src/uciprg.c`, and `crt_request()` in bank 0)
 

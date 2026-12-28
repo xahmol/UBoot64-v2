@@ -6,7 +6,8 @@ Ultimate's VIC video stream (ultimate.VicStream, multicast UDP; see
 mandelbrot-upic's tests/e2e/README.md for the firewall rules on WSL2) and
 writes it like the existing OBS captures in Screenshots/: the 384x272
 frame scaled to 1080 lines, centred on a black 1920x1080 image, in the
-Ultimate 64's default palette.
+palette the Ultimate really shows (in the stream from firmware 3.16;
+before that the Ultimate 64's default palette).
 
 Usage:
     tests/e2e/screenshot.py --device 192.168.1.148 info convert
@@ -36,7 +37,7 @@ from ultimate import UltimateError
 
 SHOTS = os.path.join(REPO, "Screenshots")
 
-# Ultimate 64 default palette (matches the colours of the existing captures)
+# Ultimate 64 default palette, for firmware before 3.16 (matches the colours of the existing captures)
 PALETTE = [
     (0x00, 0x00, 0x00), (0xEF, 0xEF, 0xEF), (0x8D, 0x2F, 0x34), (0x6A, 0xD4, 0xCD),
     (0x98, 0x35, 0xA4), (0x4C, 0xB4, 0x42), (0x2C, 0x29, 0xB1), (0xEF, 0xEF, 0x5D),
@@ -48,10 +49,14 @@ PALETTE = [
 def grab(run, name, port=11000):
     """One stable frame from the video stream, saved as Screenshots/UBoot64 - <name>.png."""
     with run.u.video_stream(port) as stream:
+        palette = stream.read_palette()
         frames = stream.frames(3)
+        palette = stream.palette or palette  # a change since then
+    if not palette:
+        run.log("no palette in the stream, using the default one")
     rows = frames[-1]
     small = Image.new("P", (len(rows[0]), len(rows)))
-    small.putpalette([c for rgb in PALETTE for c in rgb])
+    small.putpalette([c for rgb in (palette or PALETTE) for c in rgb])
     small.putdata([p for row in rows for p in row])
     scale = 1080 / small.height
     big = small.convert("RGB").resize((round(small.width * scale), 1080), Image.BILINEAR)

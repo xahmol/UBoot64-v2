@@ -665,6 +665,10 @@ void execute(char *prg, char device, char boot, char *command)
   {
     strncpy(execute_commands + pos, command, 80);
     pos += strlen(command);
+    // BASIC prints an empty line and READY. after the command, so the next
+    // line to execute has to be three rows down
+    execute_commands[pos++] = 0x0d;
+    execute_commands[pos++] = 0x0d;
     execute_commands[pos++] = 0x0d;
     numberenter++;
   }

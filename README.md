@@ -60,12 +60,14 @@ Video of version 4.0.0 (converting old settings, building a GEOS slot, REU prelo
 Version 4.1.0 - not released yet:
 
 - Cartridge files from a slot: press **ENTER** on a `.crt` file in the file browser's UCI mode and pick a slot. The Ultimate then starts that cartridge from its file; no setting is changed and nothing is copied to flash. Needs firmware 3.15 or later (tested on an Ultimate 64-II with firmware 3.16), or 1.2.1 on the C64 Ultimate (not tested there). See [Cartridges from UCI mode](#cartridges-from-uci-mode) (#26).
+- Loose `.prg` files in a slot are now started by the Ultimate itself when possible (firmware 3.15 or later): no REU needed, programs that load below $0800 work, and they can use Ultimate Audio, as long as UBoot64 is not the cartridge in the Ultimate's settings. Else UBoot64 loads them through the REU, as before. See [Programs from UCI mode](#programs-from-uci-mode).
 - Works with Ultimate firmware 3.16.
 - The configuration and slot files are replaced safely: a save that is interrupted no longer costs the old file, and a damaged or unreadable file is reported and left alone. The separate upgrade tools refuse files of another version.
 - A conversion that was cut off while writing the new slot file takes the slots from its backup (#33).
 
 Fixes:
 
+- A slot with a BASIC command and a program ran only the command: the program was not started. Commands that print something themselves can still get in the way of the program's start.
 - Disk images with their extension in capitals (`GAME.D64`) are recognised in the file browser's UCI mode. Before, **ENTER** opened them as a folder instead of mounting them, and **A** and **B** did nothing.
 - Cancelling a re-order in the edit menu undoes only that move, not the other changes made since entering the menu (#27).
 - **RUN/STOP** in an input field cancels: renaming a slot, a slot's command, the name of a new slot, the UTC offset. An empty name is not saved when renaming (#35).
@@ -339,12 +341,19 @@ The separate upgrade tools still work, for this release: `uboot_upd12.prg` (v1) 
 
 #### Programs from UCI mode
 
-From v4.0.0 a loose `.prg` file in UCI mode can be added to a slot directly: highlight it, press **ENTER** and pick the slot. At boot UBoot64 loads the file through the Ultimate Command Interface into the REU, and copies it into C64 memory just before handing over to BASIC, then types `RUN`. No drive, disk image or IEC bus is involved, so this works on every Ultimate.
+From v4.0.0 a loose `.prg` file in UCI mode can be added to a slot directly: highlight it, press **ENTER** and pick the slot. No drive, disk image or IEC bus is involved.
+
+From v4.1.0 the program is started in one of two ways. UBoot64 chooses; there is nothing to set:
+
+* **By the Ultimate itself** (firmware 3.15 or later), as from its own file browser: UBoot64 asks it over the Ultimate's own web service inside the device. No REU is needed.
+* **Through the REU**, as in v4.0.0: UBoot64 loads the file into the REU, copies it into C64 memory just before handing over to BASIC, then types `RUN`. This works on every firmware. It needs a REU of at least 128 KB (the program is staged in the last 64 KB), a program that loads at $0800 or higher, and no REU preload image that fills the whole REU.
+
+UBoot64 uses the REU when the Ultimate can't do what the slot asks: the slot has a BASIC command, there is a `<program>.cfg` or `.usr` next to the program that this slot shouldn't use (it has another settings file, or "Program .cfg files" is off), **,1 Load** is off and the program doesn't load at $0801, or the web service is off or has a password.
 
 * With **,1 Load** off the program goes to $0801, as `LOAD"NAME",8` would; with it on, to the address in the file, as `LOAD"NAME",8,1`.
-* A BASIC command of the slot (**F2** in the edit menu) is typed before `RUN`.
+* A BASIC command of the slot (**F2** in the edit menu) is typed before `RUN`. It should not print anything, as the prepared `RUN` line would be overwritten.
 * A settings file `<program>.cfg` next to the program is applied automatically (see [Program settings files](#program-settings-files)).
-* Programs of up to 64 KB work, also ones that fill memory up to the top like Mandelbrot Upic: the program is copied into RAM with the REU while all memory is switched to RAM, as the Ultimate's own loader does. Limits: the program must load at $0800 or higher (UBoot64's last few bytes of code, the keyboard buffer and the screen are below that). A REU of at least 128 KB is needed (the program is staged in the last 64 KB); a REU preload image that fills the whole REU can't be combined with such a program in one slot.
+* Programs of up to 64 KB work, also ones that fill memory up to the top like Mandelbrot Upic.
 
 #### Cartridges from UCI mode
 
@@ -621,7 +630,7 @@ Exit the boot menu to the BASIC Ready prompt. Memory is erased on exit.
 ## Known issues
 ([Back to contents](#contents))
 
-* **No Ultimate Audio for programs started from UBoot64.** A program that uses Ultimate Audio ($DF20–$DFFF) doesn't find it when started from a UBoot64 slot, even with "Map Ultimate Audio $DF20-DFFF" enabled in the Ultimate's settings (or in a program settings file). The Ultimate switches Ultimate Audio off as long as a cartridge of UBoot64's type (Final Cartridge III) is plugged in, and that holds until the C64 is reset without it. Start such programs from the Ultimate's own file browser instead. Under investigation: [GitHub issue #25](https://github.com/xahmol/UBoot64-v2/issues/25).
+* **Ultimate Audio is often not available for programs started from UBoot64.** The Ultimate switches Ultimate Audio ($DF20–$DFFF) off for UBoot64's cartridge type (Final Cartridge III), also when "Map Ultimate Audio $DF20-DFFF" is enabled. From v4.1.0 it does work for a loose `.prg` file that the Ultimate starts itself (see [Programs from UCI mode](#programs-from-uci-mode)), but only when UBoot64 is not set as the cartridge in the Ultimate's settings, for example when you start `uboot64.crt` from the Ultimate's file browser. It also works for cartridge files in a slot whose type allows it. It does not work for programs from a drive or disk image. [GitHub issue #25](https://github.com/xahmol/UBoot64-v2/issues/25).
 * **Rare hang at start-up.** Very occasionally the start stops after the drive list (before "IDs needing manual power switching"), seen in automated tests right after old configuration files were converted. Restarting UBoot64 gets past it. [GitHub issue #24](https://github.com/xahmol/UBoot64-v2/issues/24).
 * **Settings files in the root of a storage device** can't be loaded by the Ultimate's firmware (3.15a), so a disk image or program directly in `/usb0/` or `/sd/` gets no automatic settings file, and the baseline file lives in a folder (`uboot64/uboot64.cfg`). See [Program settings files](#program-settings-files).
 
