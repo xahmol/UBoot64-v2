@@ -106,7 +106,11 @@ long reu_read_file(char *dir, char *name, unsigned long addr, unsigned long max)
         while (uii_isdataavailable() || uii_ismoredataavailable())
         {
             bytesread = uii_readdata();
-            uii_accept();
+            if (!read_status_ok())
+            {
+                uii_close_file();
+                return -1;
+            }
             if (count + bytesread > max)
             {
                 uii_close_file();
@@ -162,8 +166,8 @@ static char conv_write_from_reu(char *name, unsigned long addr, unsigned long le
 }
 
 static char conv_backup(char *name, unsigned long addr, unsigned long length)
-// Write a backup file and verify it: read it back into CONV_VERIFY and
-// compare with the original in the REU.
+// Write a file (a backup, or the new slot file) and verify it: read it
+// back into CONV_VERIFY and compare with the original in the REU.
 // Output: 1 = written and identical, 0 = error
 {
     unsigned long pos = 0;
@@ -199,7 +203,10 @@ static void conv_fail(const char *what, char filesunchanged, char version)
 //        filesunchanged - 1: before anything new was written
 //        version        - old format version (names the backups)
 {
-    cwin_console_printf(&cw, cfg.colors.error, "\nConversion failed: %s.\nStatus: %s\n", what, uii_status);
+    cwin_console_printf(&cw, cfg.colors.error, "\nConversion failed: %s.\n", what);
+    print_long("Status: ", cfg.colors.error);
+    print_long(uii_status, cfg.colors.error);
+    print_long("\n", cfg.colors.error);
     if (filesunchanged)
     {
         cwin_console_printf(&cw, cfg.colors.text, "Your files are unchanged.\n");
@@ -328,6 +335,7 @@ void convert_old_files(void)
     char version = cfg.version;
     char answer;
     char slotsdone = 0;
+    char frombackup = 0;
     long cfgsize;
     long slotsize;
     unsigned long expectslots;
@@ -383,7 +391,16 @@ void convert_old_files(void)
     }
     else if (slotsize != (long)expectslots)
     {
-        conv_fail("the slot file has an unexpected size", 1, version);
+        // Cut off while an earlier run wrote the new slot file? That run
+        // had already made and checked the backup: convert from that
+        sprintf(name, "dmbslt.v%u", version);
+        slotsize = conv_read_to_reu(name, CONV_OLDSLOTS);
+        if (slotsize != (long)expectslots)
+        {
+            conv_fail("the slot file has an unexpected size", 1, version);
+        }
+        cwin_console_printf(&cw, cfg.colors.text, "Using the backup of the slot file.\n");
+        frombackup = 1;
     }
 
     // Back up and verify, before anything is changed. A slot file that
@@ -394,7 +411,7 @@ void convert_old_files(void)
     {
         conv_fail("backing up the configuration file", 1, version);
     }
-    if (!slotsdone)
+    if (!slotsdone && !frombackup)
     {
         sprintf(name, "dmbslt.v%u", version);
         if (!conv_backup(name, CONV_OLDSLOTS, slotsize))
@@ -432,7 +449,8 @@ void convert_old_files(void)
     // Write the new files: slots first, config last, so an interrupted
     // run still finds the old config and converts again (see above)
     cwin_console_printf(&cw, cfg.colors.text, "Writing the new files.\n");
-    if (!conv_write_from_reu(slotfilename, SLOT_REU_START, (unsigned long)sizeof(Slot) * SLOTS))
+    // (written and compared, like a backup)
+    if (!conv_backup(slotfilename, SLOT_REU_START, (unsigned long)sizeof(Slot) * SLOTS))
     {
         conv_fail("writing the slot file", 0, version);
     }
@@ -444,6 +462,10 @@ void convert_old_files(void)
         uii_write_file((char *)&cfg, sizeof(cfg));
         answer = UII_SUCCESS;
         uii_close_file();
+        if (answer && conv_read_to_reu(configfilename, CONV_VERIFY) != (long)sizeof(cfg))
+        {
+            answer = 0; // e.g. a full disk: the write itself gives no error
+        }
     }
     else
     {

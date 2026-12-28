@@ -63,6 +63,7 @@
 #include "defines.h"
 #include "fc3.h"
 #include "ultimate_common_lib.h"
+#include "ultimate_http_lib.h"
 #include "ultimate_dos_lib.h"
 #include "ultimate_time_lib.h"
 #include "ultimate_network_lib.h"
@@ -96,12 +97,53 @@ char iec_rootok;    // 1 = slots use UBoot64's root partition + host path (GitHu
 char iec_inimage;   // 1 = browsing inside a disk image on the SoftIEC drive
 
 // Generic functions
+void print_long(const char *str, char color)
+// Print a path or status text at the cursor. cwin_console_printf() formats
+// into 200 bytes, which paths and status texts (up to 255) can overflow.
+{
+  cwin_console_write_string(&cw, str, color);
+}
+
 void errorexit(const char *msg)
 // Function to exit to BASIC on error
 {
   cwin_console_printf(&cw, cfg.colors.text, "\n%s\nPress key to exit to BASIC.\n", msg);
   cwin_getch();
   fc3_exit();
+}
+
+void crt_request(char handle)
+// Send the prepared web request that starts a cartridge file (ucicrt_boot()
+// in src/uciprg.c, bank 3). In bank 0, so in RAM, for a reason: the firmware
+// writes the new cartridge over the ROM of the running one before it knows
+// whether it can start it. After that no banked code can be called.
+// Input:  handle - of the request header
+// Output: returns only when the file wasn't touched (status in uii_status);
+//         other errors are shown and exit to BASIC
+{
+  char request[4];
+  char *code;
+
+  request[1] = HTTP_CMD_DO_EXCHANGE_RAW;
+  request[2] = handle;
+  request[3] = UII_HTTP_NO_BODY;
+  uii_settarget(TARGET_HTTP);
+  uii_sendcommand(request, 4);
+  uii_readdata();
+  uii_readstatus();
+  uii_accept();
+
+  // "HTTP/1.1 404 ..." from the web server: 40x is refused before the file
+  // is loaded. "503 ..." without HTTP: the web server wasn't reached.
+  if (uii_status[0] != 0x48 || (uii_status[9] == '4' && uii_status[10] == '0'))
+  {
+    return;
+  }
+  delay(5); // Accepted: the restart may still come
+  code = uii_status + 9;
+  code[3] = 0;
+  cwin_console_printf(&cw, cfg.colors.error, "The firmware can't start this file (%s).\n", code);
+  errorexit("The cartridge type isn't supported, or\nthe file is damaged.");
 }
 
 void delay(char seconds)

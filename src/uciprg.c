@@ -25,9 +25,11 @@
 #include "fc3.h"
 #include "ultimate_common_lib.h"
 #include "ultimate_dos_lib.h"
+#include "ultimate_http_lib.h"
 #include "core.h"
 #include "uciprg.h"
 #include "convert.h"
+#include "fileio.h"
 
 #pragma code(bcode3)
 #pragma data(bdata3)
@@ -41,7 +43,9 @@ static char uciprg_fail(const char *msg)
 // Output: 0
 {
     cwin_console_printf(&cw, cfg.colors.error, "%s\n", msg);
-    cwin_console_printf(&cw, cfg.colors.text, "Status: %s\nPress a key.", uii_status);
+    print_long("Status: ", cfg.colors.text);
+    print_long(uii_status, cfg.colors.text);
+    print_long("\nPress a key.", cfg.colors.text);
     cwin_getch();
     return 0;
 }
@@ -74,10 +78,11 @@ static char uciprg_stage(void)
     }
 
     // Through the UCI into the REU (reu_read_file(), src/convert.c): a
-    // program is at most 64 KB plus its 2-byte load address
+    // program including its 2-byte load address is at most 64 KB, the size
+    // of the staging area
     asc2pet_path(linebuffer, Slot.file, sizeof(linebuffer)); // ASCII name
     cwin_console_printf(&cw, cfg.colors.text, "Loading %s.\n", linebuffer);
-    lsize = reu_read_file(Slot.path, Slot.file, reuaddr, 0x10001UL);
+    lsize = reu_read_file(Slot.path, Slot.file, reuaddr, 0x10000UL);
     if (lsize < 0)
     {
         return uciprg_fail("Program not found or too large.");
@@ -154,5 +159,125 @@ void uciprg_boot(void)
     if (uciprg_stage())
     {
         uciprg_execute();
+    }
+}
+
+// ASCII texts for the web request (petscii.h's charmap would swap the case)
+#pragma charmap(97, 97, 26)
+#pragma charmap(65, 65, 26)
+static const char crt_url[] = "http://127.0.0.1/v1/runners:run_crt?file=";
+static const char crt_magic[] = "C64 CARTRIDGE   ";
+static const char hexdigits[] = "0123456789ABCDEF";
+#pragma charmap(97, 65, 26)
+#pragma charmap(65, 97, 26)
+
+static char *url_append(char *to, const char *end, const char *from)
+// Add a path to a URL, with every character that isn't a letter, a digit or
+// one of -./_ as %xx
+// Input:  to - end of the URL so far; end - last place in the buffer
+//         from - ASCII text
+// Output: the new end, or 0 when it doesn't fit
+{
+    char c;
+
+    while (to && (c = *from++))
+    {
+        if (to + 3 > end)
+        {
+            return 0;
+        }
+        if ((c >= 0x2d && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || c == 0x5f || (c >= 0x61 && c <= 0x7a))
+        {
+            *to++ = c;
+        }
+        else
+        {
+            *to++ = 0x25; // '%'
+            *to++ = hexdigits[c >> 4];
+            *to++ = hexdigits[c & 15];
+        }
+        *to = 0;
+    }
+    return to;
+}
+
+void ucicrt_boot(void)
+// Start the slot's cartridge file (.crt) from its Ultimate path (GitHub
+// #26). The C64 can't do that itself: it asks the Ultimate's own REST API,
+// through the UCI's HTTP target (firmware 3.15+):
+// PUT /v1/runners:run_crt?file=<path>. No setting is changed and nothing
+// is copied to flash. The machine restarts with that cartridge, so this
+// returns only on an error (reported; the caller goes back to the menu).
+{
+    char *end = uii_data + DATA_QUEUE_SZ; // The URL is built in uii_data; the library copies it
+    char *url;
+    char handle;
+    char x;
+    int code;
+
+    asc2pet_path(linebuffer, Slot.file, sizeof(linebuffer)); // ASCII name
+    cwin_console_printf(&cw, cfg.colors.text, "\nStarting %s.\n", linebuffer);
+
+    uii_http_identify();
+    if (!UII_HTTP_OK)
+    {
+        uciprg_fail("This firmware can't start cartridge\nfiles for UBoot64 (3.15 or later can).");
+        return;
+    }
+
+    // A missing file (or USB stick) or one that is no cartridge must show
+    // here: the firmware overwrites this ROM before it checks the file
+    // (crt_request())
+    uii_change_dir(Slot.path);
+    if (UII_SUCCESS)
+    {
+        uii_open_file(0x01, Slot.file);
+    }
+    if (!UII_SUCCESS)
+    {
+        uciprg_fail("Cartridge file not found.");
+        return;
+    }
+    uii_read_file(sizeof(crt_magic) - 1);
+    x = uii_readdata();
+    if (!read_status_ok() || x < sizeof(crt_magic) - 1 || memcmp(uii_data, crt_magic, sizeof(crt_magic) - 1) != 0)
+    {
+        uii_close_file();
+        uciprg_fail("This is not a cartridge file.");
+        return;
+    }
+    uii_close_file();
+
+    strcpy(uii_data, crt_url);
+    url = url_append(uii_data + strlen(uii_data), end, Slot.path);
+    url = url_append(url, end, Slot.file);
+    if (!url)
+    {
+        uii_status[0] = 0;
+        uciprg_fail("The path of the file is too long.");
+        return;
+    }
+    handle = uii_http_header_create(HTTP_VERB_PUT, uii_data);
+    if (handle == UII_HTTP_NO_HANDLE)
+    {
+        uciprg_fail("The web request can't be made.");
+        return;
+    }
+    crt_request(handle);
+
+    // Still here: refused before the file was loaded
+    code = uii_http_status_code();
+    uii_http_header_free(handle);
+    if (code == 403)
+    {
+        uciprg_fail("A network password is set: UBoot64\ncan't start cartridge files then.");
+    }
+    else if (code == 404)
+    {
+        uciprg_fail("Cartridge file not found.");
+    }
+    else
+    {
+        uciprg_fail("The Ultimate's web service doesn't\nanswer. Is it on in the settings?");
     }
 }

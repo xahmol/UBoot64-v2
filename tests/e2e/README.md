@@ -32,7 +32,12 @@ make e2e           # compare with the goldens
 make e2e-update    # write the captures as the new goldens
 make e2e-restore   # restore the backup of an interrupted run
 tests/e2e/run_e2e.py --device 192.168.1.148
+tests/e2e/run_e2e.py --device 192.168.1.148 --only crt_step,edit_cancel_step   # single steps
 ```
+
+`--only` works for the steps with their method name in the table below, and
+for `ntp_step` (time from an NTP server; not in the full run, as it needs
+internet access and sets the Ultimate's clock).
 
 Every capture is written to `build/e2e/<host>/<name>.txt`. On a
 mismatch the run prints the rows that differ.
@@ -91,11 +96,15 @@ checked against the product name from the REST API instead.
 | `convert-v3-done`, `menu-converted-v3` | (start with a v3 set), Y, SPACE | The same for v3 (format v4 adds `settings`; v3 keeps its SoftIEC partition) |
 | `edit-after-changes`, `menu-after-edit` | F3: F1 0 Y (DEL…, "renamed", RETURN), F6 1, F5 2 Y, F7 | Slot editing on the converted slots: rename, default, delete; checked in the saved slot file |
 | | (slot file with a mount-and-run slot), 0 | Boots a generated D64 (`d64.py`, `10 PRINT"E2E BOOT OK"`) from `/<storage>/E2ETEST/` on drive A; expects the program's output. Drive A's mode and image are restored afterwards |
-| `browse-d64` | F1, cursor down to `E2ETEST`, RETURN, RETURN, F7 | File browser (UCI mode): enter a folder and a D64 (listed by the firmware), back to the menu |
+| `browse-d64` | F1, cursor down to `E2ETEST`, RETURN, RETURN, F7 | File browser (UCI mode): enter a folder and a D64 (mounted on drive A, listed in IEC mode), back to the menu |
 | | (`E2E.CFG`, `E2E.USR` next to the test D64), 0 | Program settings files (#22): `.cfg` applied, `.usr` fallback, an invalid value is reported as "(1 line skipped)" and changes nothing. Then `OWN.CFG` picked with S in the browser for slot 0 (format v4), which must win over `E2E.CFG`; then S in IEC mode on the SoftIEC drive (`own.cfg` as SEQ, `x` as USR → `x.usr`; skipped when the SoftIEC drive is off; switches on F8 so F3 opens the whole file system, and presses ↑ first, since the drive keeps its directory between starts); then a 40 KB `.prg` added with RETURN in UCI mode and booted from its Ultimate path via the REU, with its `.cfg`; then the baseline file `uboot64/uboot64.cfg` on the config's storage, applied at start-up. The setting is the unused printer's ink density, read back over REST and restored |
 | | (v1 config + already converted slots), Y | An interrupted conversion: config converted, slots kept and not backed up again |
 | | `uboot_upd12.prg`, `uboot_upd23.prg` | The standalone upgraders on the same v1/v2 sets, same field checks |
 | | (current, short and interrupted file sets) | File safety: the upgraders refuse files of another version and short slot files; a short slot file is reported and not changed; `.new` files of an interrupted save are taken; a slot 0 deleted by v4.0.0 doesn't block the start; I and Z are no slots; the slots survive a REU slot whose program doesn't exist |
+| | (`convert_from_backup_step`) | A slot file cut off by an interrupted conversion: converted from the backup (#33) |
+| | (`edit_cancel_step`) | F3: cancelled re-orders undo only that move, also after a delete (#27); RUN/STOP and an empty name keep a slot (#35) |
+| | (`crt_step`) | A generated cartridge (`crt.py`) with a long name and special characters as a slot (#26), started; a file that is no cartridge, a missing file and an unknown cartridge type are reported |
+| | (`browser_state_step`) | Folders open after the partition list (#28); a failed mount is reported (#31) |
 | | F7 | Quit to BASIC (BASIC start screen) |
 
 ## Screenshots for README.md

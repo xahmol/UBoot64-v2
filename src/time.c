@@ -91,7 +91,8 @@ char CheckStatusTime()
         if (cfg.verbose)
         {
             cwin_console_printf(&cw, 7, "\nError getting time from NTP server.");
-            cwin_console_printf(&cw, 7, "\nStatus: %s Data:%s", uii_status, uii_data);
+            print_long("\nStatus: ", 7);
+            print_long(uii_status, 7);
         }
         else
         {
@@ -171,6 +172,8 @@ static char ntp_from_host(const char *host)
 // Output: 1 when the server answered (the clock was set), 0 when it did not
 {
     char attempt = 1;
+    char answered = 0;
+    unsigned received;
     char clock;
     char fullcmd[] = {0x00, NET_CMD_SOCKET_WRITE, 0x00,
                       0x1b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -232,11 +235,13 @@ static char ntp_from_host(const char *host)
         }
 
         // Try to read incoming data
-        uii_socketread(socket, 50); // 2 + sizeof( ntp_packet ));
+        received = uii_socketread(socket, 50); // 2 + sizeof( ntp_packet ));
 
-        // If data received, end loop. Else do new attempt till counter = 5
-        if (UII_SUCCESS)
+        // If a whole NTP packet is received, end loop. Else do new attempt
+        // till counter = 5
+        if (UII_SUCCESS && received >= 48 && received <= 50)
         {
+            answered = 1;
             attempt = 5;
         }
         else
@@ -246,8 +251,9 @@ static char ntp_from_host(const char *host)
 
     } while (attempt < 5);
 
-    if (CheckStatusTime())
+    if (!answered)
     {
+        CheckStatusTime(); // reports the error, if there is one
         uii_socketclose(socket);
         return 0;
     }
@@ -665,9 +671,11 @@ void edittimeconfig()
             sprintf(offsetinput, "%ld", cfg.secondsfromutc);
             cwin_fill_rect_raw(&cw, 0, 23, 40, 2, SC_SPACE, cfg.colors.text);
             cwin_putat_string(&cw, 0, 23, "Input time offset to UTC:", cfg.colors.text);
-            textInput(0, 24, 11, offsetinput, sizeof(offsetinput), 0);
-            cfg.secondsfromutc = strtol(offsetinput, &ptrend, 10);
-            changesmade = 1;
+            if (textInput(0, 24, 11, offsetinput, sizeof(offsetinput), 0) >= 0) // STOP keeps it
+            {
+                cfg.secondsfromutc = strtol(offsetinput, &ptrend, 10);
+                changesmade = 1;
+            }
             break;
 
         case CH_F4:

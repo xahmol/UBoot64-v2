@@ -53,7 +53,7 @@ There is no automated test suite; testing is on the real U64 through c64bridge (
 | `src/splash.c` | 3 | Startup splash screen |
 | `src/filebrowse.c` | 2 | File browser, REU-backed directory listing |
 | `src/convert.c` | 3 | Built-in conversion of v1/v2/v3 config and slot files at start-up (#23) |
-| `src/uciprg.c` | 3 | Slots that start a .prg from an Ultimate path via the REU (UCI mode) |
+| `src/uciprg.c` | 3 | Slots that start a .prg (via the REU) or a .crt (via the REST API) from an Ultimate path (UCI mode) |
 | `src/uboot_upd12.c` | — | Standalone v1→v2 config upgrade utility |
 | `lib/ultimate-uci-oscar64/` | 0 | UCI library (git submodule, never edit here; manual in its `docs/UCILIB_MANUAL.md`) |
 | `include/fc3.c/h` | 0 | FC3 cartridge banking control |
@@ -90,7 +90,9 @@ Not yet tested:
 
 2026-12-28 (uncommitted at the time of writing): `make e2e` steps all green on the U64-II with firmware 3.16, built with both the old Oscar64 (69a2094) and upstream f7bd3d5, which is the installed one since (old: `~/oscar64-backup-69a2094`). For that `src/splash.c` moved to bank 3 and `main()` keeps the software stack pointer across RAMTAS (ARCHITECTURE 12.13). NTP on 3.16: `00,ok`. 40 of 40 starts right after a conversion were good (#24: not proof that it is gone). Not run on the Elite; skipped for v4.0.1 (user, 2026-12-28).
 
-2026-12-28, after the code sweep (`build/sweep/2026-12-28.md`): findings 1-6 fixed (config and slot files replaced safely, upgraders refuse other versions, slot keys 0-9/A-H only, slots read again after a failed program start). `make e2e` with the new file safety steps green on the U64-II, firmware 3.16. Not tested: a full disk, an open error other than "missing". Findings 7-16 are open.
+2026-12-28, after the code sweep (`build/sweep/2026-12-28.md`): findings 1-6 fixed (config and slot files replaced safely, upgraders refuse other versions, slot keys 0-9/A-H only, slots read again after a failed program start). `make e2e` with the new file safety steps green on the U64-II, firmware 3.16. Not tested: a full disk, an open error other than "missing". Findings 7-16 were fixed after it for v4.1.0 (#27-#36).
+
+2026-12-28, v4.1.0 (not released yet): cartridge slots (#26) and #27-#36, tested on the U64-II, firmware 3.16. GeoUltra (its hibernated session resumed) and U64 BBC BASIC start from the user's own slots 8 and 9. Slots with a `.crt` need v4.1.0: v4.0.0 doesn't know `COMMAND_UCICRT`. Not tested: firmware 3.15 and the C64 Ultimate, a network password, the web service switched off, #29/#30 (drive change and failed directory change during a dirtrace), #31's REU read error, #34's size limit.
 
 - Known, flagged for later (#25): no Ultimate Audio for programs started from UBoot64 (the firmware prohibits it for UBoot64's FC3 cartridge type); in the README's "Known issues".
 - Known, parked (#24, 2026-10-03): the start right after a built-in conversion (seen on both U64s) (#23) hangs now and then in the IEC scan (`iec_present()`, Kernal LISTEN/SECOND, IRQ off; about 1 in 20 such starts; never in normal starts or on the U64-II). A restart gets past it. Because of it `make e2e` fails on the Elite about 1 run in 7; check the failure is this one (timeout after "Drive B: ... 1581", "IRQ STOPPED") before chasing it.

@@ -57,6 +57,25 @@ Link to latest build:
 
 Video of version 4.0.0 (converting old settings, building a GEOS slot, REU preload, partitions, Mandelbrot Upic from a slot): [UBoot64 v4.0.0 on YouTube](https://youtu.be/SJ5f_IsWa9w)
 
+Version 4.1.0 - not released yet:
+
+- Cartridge files from a slot: press **ENTER** on a `.crt` file in the file browser's UCI mode and pick a slot. The Ultimate then starts that cartridge from its file; no setting is changed and nothing is copied to flash. Needs firmware 3.15 or later (tested on an Ultimate 64-II with firmware 3.16), or 1.2.1 on the C64 Ultimate (not tested there). See [Cartridges from UCI mode](#cartridges-from-uci-mode) (#26).
+- Works with Ultimate firmware 3.16.
+- The configuration and slot files are replaced safely: a save that is interrupted no longer costs the old file, and a damaged or unreadable file is reported and left alone. The separate upgrade tools refuse files of another version.
+- A conversion that was cut off while writing the new slot file takes the slots from its backup (#33).
+
+Fixes:
+
+- Disk images with their extension in capitals (`GAME.D64`) are recognised in the file browser's UCI mode. Before, **ENTER** opened them as a folder instead of mounting them, and **A** and **B** did nothing.
+- Cancelling a re-order in the edit menu undoes only that move, not the other changes made since entering the menu (#27).
+- **RUN/STOP** in an input field cancels: renaming a slot, a slot's command, the name of a new slot, the UTC offset. An empty name is not saved when renaming (#35).
+- File browser: folders open again in UCI mode after the partition list was shown (#28); changing the drive ends a running dirtrace, and isn't possible inside a mounted image (#29); a dirtrace only records folders that were really entered, up to 8 levels (#30).
+- A disk image that can't be mounted from the file browser, or a REU file that can't be read, is reported (#31).
+- Long paths and error texts no longer overwrite memory (#32).
+- Programs from UCI mode: the size limit is 64 KB including the load address (#34).
+- File names longer than 50 characters work in UCI mode (#36).
+- NTP: an incomplete answer no longer sets the clock (#36).
+
 Version 4.0.0 - 2026-10-03:
 
 - Major version 4: the configuration and slot file format changed again (format v4, a settings file per slot). Version 4.0.0 converts the files of all earlier versions itself (see below).
@@ -299,7 +318,7 @@ The separate upgrade tools still work, for this release: `uboot_upd12.prg` (v1) 
 ![Inside mount indicator in the file browser sidebar](<Screenshots/UBoot64 - Toggle inside mount.png>)
 
 * Press **ENTER** on a program file to select it for a menu slot. In IEC mode inside a disk image mounted from UCI mode, the associated drive A disk image is automatically included.
-* In UCI mode, press **ENTER** on a loose `.prg` file to add it to a slot as it is: no drive or disk image needed (see [Programs from UCI mode](#programs-from-uci-mode) below).
+* In UCI mode, press **ENTER** on a loose `.prg` file to add it to a slot as it is: no drive or disk image needed (see [Programs from UCI mode](#programs-from-uci-mode) below). The same works for a `.crt` cartridge file (see [Cartridges from UCI mode](#cartridges-from-uci-mode)).
 * Press **A** or **B** on a disk image (`.Dxx`) to select it as the additional image to mount on drive A resp. B when starting from that slot.
 * Press **M** on a program file to select it to be run from the disk image already mounted on drive A.
 * To add a REU file: navigate to it and press **ENTER**, then select the target slot, choose REU size with **+** / **-**, and confirm with **ENTER**.
@@ -326,6 +345,20 @@ From v4.0.0 a loose `.prg` file in UCI mode can be added to a slot directly: hig
 * A BASIC command of the slot (**F2** in the edit menu) is typed before `RUN`.
 * A settings file `<program>.cfg` next to the program is applied automatically (see [Program settings files](#program-settings-files)).
 * Programs of up to 64 KB work, also ones that fill memory up to the top like Mandelbrot Upic: the program is copied into RAM with the REU while all memory is switched to RAM, as the Ultimate's own loader does. Limits: the program must load at $0800 or higher (UBoot64's last few bytes of code, the keyboard buffer and the screen are below that). A REU of at least 128 KB is needed (the program is staged in the last 64 KB); a REU preload image that fills the whole REU can't be combined with such a program in one slot.
+
+#### Cartridges from UCI mode
+
+From v4.1.0 a `.crt` file in UCI mode can be added to a slot the same way: highlight it, press **ENTER** and pick the slot. When the slot is chosen, UBoot64 asks the Ultimate to start that cartridge, over the Ultimate's own web service inside the device.
+
+* The cartridge set in the Ultimate's settings doesn't change: after a power cycle that one (UBoot64, if you installed it so) starts again.
+* Firmware 3.15 or later is needed, or 1.2.1 on the C64 Ultimate (not tested there), with the Ultimate's web service on, and without a network password. UBoot64 shows a message when it can't start the file.
+* A settings file `<cartridge>.cfg` next to the file is applied first (see [Program settings files](#program-settings-files)).
+* If the file is missing, for example because the USB stick is out, or if it is no cartridge file, UBoot64 says so and returns to the menu. A cartridge type that the Ultimate doesn't support ends in BASIC with a message.
+* Cartridges of other types than UBoot64's may also use Ultimate Audio, unlike programs started from UBoot64 (see [Known issues](#known-issues)).
+
+#### Long file names
+
+A slot holds file names of up to 50 characters. A longer name is shortened with a `*`, keeping its extension, and the Ultimate opens the first file that matches: two files in one folder with the same first 45 characters can't be told apart.
 
 #### Mount/command-only slots
 
@@ -431,7 +464,7 @@ After navigating to the desired file or image, use the appropriate key for the t
 **Selecting a program to run (RETURN or M):**
 - In IEC mode, pressing **RETURN** on a `.PRG` file without trace active runs it immediately (direct launch, no slot storage).
 - In IEC mode with trace active, pressing **RETURN** on a `.PRG` stores it in a slot — the recorded path and filename are saved.
-- In UCI mode, pressing **RETURN** on a `.PRG` file does nothing unless first a disk image was entered. If a disk image was entered before (sinde mount), the program stores it in a selected slot and also automatically stores that disk image as the drive A image.
+- In UCI mode, pressing **RETURN** on a loose `.PRG` or `.CRT` file adds it to a slot as it is. After entering a disk image (inside mount), **RETURN** on a program stores it in a selected slot and also stores that disk image as the drive A image.
 - Pressing **M** instead of **RETURN** stores the program to run from the disk image already mounted on drive A (IEC inside-mount mode). Use this when the program must be started from within the mounted disk.
 
 **Entering and using a disk image (RETURN on .Dxx file in UCI mode):**

@@ -13,6 +13,7 @@ void writeconfigfile(void);
 void readconfigfile(void);
 
 void CheckStatus(const char *message);
+char read_status_ok(void);
 char resolve_storage_path(void);
 void load_reu_with_reroute(char *path, char *reu_image, char reusize);
 

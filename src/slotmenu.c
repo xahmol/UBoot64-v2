@@ -395,7 +395,10 @@ void pickmenuslot()
         cwin_fill_rect_raw(&cw, 0, 22, 40, 3, SC_SPACE, cfg.colors.text);
         cwin_console_printf(&cw, cfg.colors.text, "Choose name for slot:");
 
-        textInput(0, 24, 40, Slot.menu, sizeof(Slot.menu), 0);
+        if (textInput(0, 24, 40, Slot.menu, sizeof(Slot.menu), 0) < 0)
+        {
+            return; // STOP: the slot stays as it was
+        }
         if (!Slot.menu[0])
         {
             // An empty name hides the slot in the menu: keep the default
@@ -458,7 +461,7 @@ void pickmenuslot()
                 {
                     // (A program from an Ultimate path doesn't come from
                     // drive A, so it stays)
-                    if (strlen(Slot.file) != 0 && !(Slot.command & COMMAND_UCIPRG))
+                    if (strlen(Slot.file) != 0 && !(Slot.command & COMMAND_ULTFILE))
                     {
                         cwin_console_printf(&cw, cfg.colors.text, "Slot boots a program from drive A.\n");
                         cwin_console_printf(&cw, cfg.colors.text, "Replace with this mount? Y/N ");
@@ -474,7 +477,7 @@ void pickmenuslot()
                             strcpy(Slot.path, "");
                             Slot.runboot = 0;
                             Slot.device = 0;
-                            Slot.command &= ~COMMAND_UCIPRG;
+                            Slot.command &= ~COMMAND_ULTFILE;
                         }
                     }
 
@@ -485,12 +488,13 @@ void pickmenuslot()
                     Slot.image_a_file[MAXFILENAME - 1] = 0;
                     Slot.command = Slot.command | COMMAND_IMGA; // Set image A bit in command flags
                 }
-                else if (addmountflag == 4)
+                else if (addmountflag == 4 || addmountflag == 5)
                 {
-                    // A program from an Ultimate path (UCI mode), loaded via
-                    // the REU at boot; the browser passes it in imagebpath/
+                    // A program (4) or cartridge file (5) from an Ultimate
+                    // path (UCI mode), at boot loaded via the REU (4) or
+                    // started by the firmware (5); the browser passes it in imagebpath/
                     // imagebname (ASCII). Replaces a program from a drive.
-                    if (strlen(Slot.file) != 0 && !(Slot.command & COMMAND_UCIPRG))
+                    if (strlen(Slot.file) != 0 && !(Slot.command & COMMAND_ULTFILE))
                     {
                         cwin_console_printf(&cw, cfg.colors.text, "Slot boots a program from a drive.\n");
                         cwin_console_printf(&cw, cfg.colors.text, "Replace it? Y/N ");
@@ -510,7 +514,7 @@ void pickmenuslot()
                         Slot.runboot = pathrunboot & ~EXEC_MOUNT;
                         Slot.device = 0;
                         Slot.partition = 0;
-                        Slot.command = Slot.command | COMMAND_UCIPRG;
+                        Slot.command = (Slot.command & ~COMMAND_ULTFILE) | ((addmountflag == 5) ? COMMAND_UCICRT : COMMAND_UCIPRG);
                     }
                 }
                 else if (addmountflag == 3)
@@ -561,7 +565,7 @@ void pickmenuslot()
             }
             strncpy(Slot.file, pathfile, MAXFILENAME - 1);
             Slot.file[MAXFILENAME - 1] = 0;
-            Slot.command &= ~COMMAND_UCIPRG; // A program from a drive now
+            Slot.command &= ~COMMAND_ULTFILE; // A program from a drive now
 
             if (runmountflag || fb_uci_mode)
             {
@@ -593,7 +597,7 @@ void ErrorCheckMmounting()
     if (!UII_SUCCESS)
     {
         cwin_console_printf(&cw, cfg.colors.text, "\nError on mounting.\n");
-        cwin_console_printf(&cw, cfg.colors.text, "%s\n", uii_status);
+        print_long(uii_status, cfg.colors.text);
         errorexit("");
     }
 }
@@ -679,7 +683,9 @@ void mountimage(char device, char *path, char *image)
                     uii_mount_disk(device, image);
                     if (UII_SUCCESS)
                     {
-                        cwin_console_printf(&cw, cfg.colors.text, "\nRerouted to %s\n", path);
+                        print_long("\nRerouted to ", cfg.colors.text);
+                        print_long(path, cfg.colors.text);
+                        print_long("\n", cfg.colors.text);
                         delay(2);
                         found = 1;
                     }
@@ -913,9 +919,9 @@ static void apply_program_settings(void)
         return;
     }
 
-    if (Slot.command & COMMAND_UCIPRG)
+    if (Slot.command & COMMAND_ULTFILE)
     {
-        // A program from an Ultimate path: <program>.cfg next to it
+        // A program or cartridge from an Ultimate path: <program>.cfg next to it
         if (strlen(Slot.path) + strlen(Slot.file) + 5 > MAXPATHLEN)
         {
             return;
@@ -1026,12 +1032,20 @@ void runbootfrommenu(char select)
         ErrorCheckMmounting();
     }
 
-    // Program from an Ultimate path (UCI mode slot): via the REU
-    if (Slot.command & COMMAND_UCIPRG)
+    // Program (via the REU) or cartridge file from an Ultimate path (UCI
+    // mode slot)
+    if (Slot.command & COMMAND_ULTFILE)
     {
-        // In bank 3 (src/uciprg.c); returns only when it can't start the
-        // program, so bank 1 is mapped back for this code
-        fc3_callret(3, uciprg_boot, 1);
+        // In bank 3 (src/uciprg.c); return only when they can't start the
+        // file, so bank 1 is mapped back for this code
+        if (Slot.command & COMMAND_UCICRT)
+        {
+            fc3_callret(3, ucicrt_boot, 1);
+        }
+        else
+        {
+            fc3_callret(3, uciprg_boot, 1);
+        }
         if (Slot.command & COMMAND_REU)
         {
             // The REU image went over the slots in the REU: read them again,
@@ -1265,9 +1279,13 @@ char renamemenuslot()
     if (selected == 1)
     {
         cwin_putat_string(&cw, 0, 23, "Choose name for slot:", cfg.colors.text);
-        textInput(0, 24, 31, Slot.menu, sizeof(Slot.menu), 0);
-        save_slot_to_reu(menuslot);
-        changesmade = 1;
+        // STOP keeps the name; an empty one would hide the slot. Slot is a
+        // copy, so not saving it leaves the slot as it was.
+        if (textInput(0, 24, 31, Slot.menu, sizeof(Slot.menu), 0) > 0)
+        {
+            save_slot_to_reu(menuslot);
+            changesmade = 1;
+        }
     }
 
     return changesmade;
@@ -1446,8 +1464,21 @@ char reordermenuslot()
             }
             else
             {
-                cwin_putat_string(&cw, 0, 24, "Restoring slot data....please wait.", cfg.colors.text);
-                fc3_callret(3, read_slotsfile, 1);
+                // Undo this move only: other edits may not be saved yet.
+                // The moves kept the order of the other slots, so shift
+                // those between the new and the old place back.
+                while (newslot < menuslot)
+                {
+                    get_slot_from_reu(newslot + 1);
+                    save_slot_to_reu(newslot++);
+                }
+                while (newslot > menuslot)
+                {
+                    get_slot_from_reu(newslot - 1);
+                    save_slot_to_reu(newslot--);
+                }
+                memcpy(&Slot, &BufferSlot, sizeof(Slot));
+                save_slot_to_reu(menuslot);
             }
         }
     } while (key != CH_F7);
@@ -1506,13 +1537,19 @@ char edituserdefinedcommand()
         if (newslotname)
         {
             cwin_putat_string(&cw, 0, 6, "Choose name for slot:", cfg.colors.text);
-            textInput(0, 7, 40, Slot.menu, sizeof(Slot.menu), 0);
+            if (textInput(0, 7, 40, Slot.menu, sizeof(Slot.menu), 0) <= 0)
+            {
+                return 0; // STOP or no name: no new slot
+            }
         }
 
         cwin_putat_string(&cw, 5, 4, Slot.menu, cfg.colors.text);
 
         cwin_putat_string(&cw, 0, 9, "Enter command (empty=none):", cfg.colors.text);
-        textInput(0, 10, 80, Slot.cmd, sizeof(Slot.cmd), 0);
+        if (textInput(0, 10, 80, Slot.cmd, sizeof(Slot.cmd), 0) < 0)
+        {
+            return 0; // STOP: the slot stays as it was
+        }
 
         if (strlen(Slot.cmd) == 0)
         {

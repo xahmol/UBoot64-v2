@@ -84,3 +84,21 @@ description: UBoot64's known patterns with the Ultimate firmware - UCI statuses 
   /v1/runners:run_crt?file=<path>` starts another cartridge; a missing file
   answers 404 and nothing happens. Not tested on 3.15, nor with a network
   password or without a network.
+- `run_crt` writes the new file over the running cartridge's ROM before it checks
+  the type: after an error (not 40x) no banked code can be called.
+- Rule: check the file first; send the request from bank 0 (RAM) and end in BASIC
+  on such an error (`crt_request()`, `src/core.c`, #26).
+
+## Mounting: what the firmware checks (3.16)
+- MOUNT_DISK answers "00,OK" for a file that is no disk image; a missing file
+  gives an error.
+- `uii_load_reu()` of the library up to 1.5.0 always asks for 16 MB plus the size,
+  so "02,REQUEST TRUNCATED" is its normal answer, not a failure.
+- Rule: check the status, but don't rely on it to find a damaged image (#31).
+
+## Extensions and case
+- `AscToPet()` gives $C1-$DA for ASCII capitals, lower case gives $41-$5A.
+- Case: `.D64` in capitals wasn't recognised as an image; the golden screen had
+  recorded that as right.
+- Rule: compare extensions with `(c & 0x7f) | 0x20` against lower case ASCII
+  numbers (`CheckMounttype()`).

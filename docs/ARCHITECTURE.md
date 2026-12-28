@@ -864,6 +864,17 @@ A slot with `COMMAND_UCIPRG` (0x10) holds an Ultimate path (`Slot.path`, ASCII) 
 
 Tested by the E2E step "UCI program": a 40 KB BASIC program (copied over UBoot64's own RAM) added with RETURN in the browser, booted, its output checked, and its `.cfg` applied.
 
+### Cartridges from UCI mode (bank 3, `src/uciprg.c`, and `crt_request()` in bank 0)
+
+A slot with `COMMAND_UCICRT` (0x20) holds the Ultimate path and name of a `.crt` file, like a `COMMAND_UCIPRG` slot (`COMMAND_ULTFILE` is either; no change of the slot format). The browser makes it from **RETURN** on a `.crt` in UCI mode (`addmountflag = 5`). GitHub #26.
+
+1. `ucicrt_boot()` checks that the firmware has the UCI's HTTP target, that the file opens and that it starts with `C64 CARTRIDGE   `. It builds `http://127.0.0.1/v1/runners:run_crt?file=<path>` in `uii_data` (everything but letters, digits and `-./_` as `%xx`) and makes the request header.
+2. `crt_request()` sends it as a PUT. The machine restarts with the cartridge before the answer comes, so it returns only on an error.
+
+**`crt_request()` has to be in bank 0, which runs from RAM.** The firmware writes the new cartridge over the ROM of the running one *before* it knows whether it supports its type. After such an error no code of banks 1-3 exists any more, so it prints the message itself and exits to BASIC. The answers 40x come before the file is loaded; only then does it return to bank 3. The first version, all in bank 3, left the machine in BASIC without a message on a damaged file.
+
+`CRT` files are not written to the "Cartridge" setting or to flash: that would replace the user's own setting, and a path to a stick that is gone would then be the start cartridge.
+
 ### Bank 3 — Conversion of old files (`bcode3`/`bdata3`)
 
 `src/convert.c` (GitHub issue #23). `convert_old_files()` runs once at start-up when the config file's first byte (`ConfigStruct.version`) is not `CFGVERSION`; `readconfigfile()` no longer exits on an old version. It:

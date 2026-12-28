@@ -131,7 +131,6 @@ char currentpartition = 0; // Firmware 3.15+ SoftIEC partition selected via 'P' 
 int reudetected;
 
 struct SlotStruct Slot;
-struct SlotStruct BufferSlot;
 struct ConfigStruct cfg;
 
 char imagename[MAXFILENAME];
@@ -156,7 +155,6 @@ char fb_selection_made = 0;
 char fb_uci_mode;
 char inside_mount;
 char iec_devices[23];
-char inside_mount;
 char verbosecounter;
 
 // Macro for indirect cross bank call
@@ -449,6 +447,8 @@ __noinline void mainloop(void)
 	{
 		fc3_call(1, mainmenu);
 
+		// isslotkey(), keytomenuslot() and runbootfrommenu() are in bank 1
+		fc3 = 1;
 		if (isslotkey(menuselect))
 		// Menuslots 0-9, a-h
 		{

@@ -762,6 +762,7 @@ char dir_readentry_uci(struct DirElement *l_dirent)
   // Read dir entries on UCI file system
   char presenttype;
   char len;
+  unsigned longlen;
 
   if (!uii_isdataavailable())
   {
@@ -781,9 +782,21 @@ char dir_readentry_uci(struct DirElement *l_dirent)
     presenttype = CBM_T_DIR;
   }
 
-  // Copy to buffer
+  // Copy to buffer. A name longer than a slot can hold is shortened with a
+  // "*", which the firmware matches in paths; the extension stays, for the
+  // file type.
   strncpy(linebuffer2, uii_data + 1, MAXFILENAME);
   linebuffer2[MAXFILENAME - 1] = 0;
+  longlen = strlen(uii_data + 1);
+  if (longlen > MAXFILENAME - 1)
+  {
+    linebuffer2[MAXFILENAME - 2] = '*';
+    if (uii_data[1 + longlen - 4] == '.')
+    {
+      linebuffer2[MAXFILENAME - 6] = '*';
+      memcpy(linebuffer2 + MAXFILENAME - 5, uii_data + 1 + longlen - 4, 4);
+    }
+  }
 
   // Store entry in original charset
   strncpy(l_dirent->name, linebuffer2, MAXFILENAME);
@@ -1094,60 +1107,39 @@ const char *fileTypeToStr(char ft)
 }
 
 void CheckMounttype(char *dirname)
-// Check if file is mountable image or REU file
-// Input: dirname - pointer to filename
+// Check if file is mountable image or REU file, by its extension in any case
+// Input:  dirname - pointer to filename (ASCII in UCI mode, else PETSCII)
+// Output: mountflag - 1 = disk image, 2 = REU file, 0 = neither
 {
   char l = strlen(dirname);
+  char x;
+  char ext[3];
 
   mountflag = 0;
 
-  if (fb_uci_mode)
-    AscToPet(linebuffer, dirname, sizeof(linebuffer));
-  else
-    strcpy(linebuffer, dirname);
-
-  if (linebuffer)
+  if (l <= 4 || dirname[l - 4] != 0x2e) // '.'
   {
-    if (l > 4 && linebuffer[l - 4] == '.')
+    return;
+  }
+  // Lower case ASCII, from ASCII and from both PETSCII ranges of capitals
+  // ($41 and $C1): .D64 in capitals was not recognised before v4.1.0
+  for (x = 0; x < 3; x++)
+  {
+    ext[x] = (dirname[l - 3 + x] & 0x7f) | 0x20;
+  }
+
+  if (ext[0] == 0x64 || ext[0] == 0x67) // d or g
+  {
+    if ((ext[1] == 0x36 && ext[2] == 0x34) ||                       // 64
+        ((ext[1] == 0x37 || ext[1] == 0x38) && ext[2] == 0x31) ||   // 71, 81
+        (ext[0] == 0x64 && ext[1] == 0x6e && ext[2] == 0x70 && !fb_uci_mode)) // dnp
     {
-      if ((linebuffer[l - 3] == 'd' || linebuffer[l - 3] == 'D') &&
-          (linebuffer[l - 2] == '6') &&
-          (linebuffer[l - 1] == '4'))
-      {
-        mountflag = 1;
-      }
-      if ((linebuffer[l - 3] == 'g' || linebuffer[l - 3] == 'G') &&
-          (linebuffer[l - 2] == '6') &&
-          (linebuffer[l - 1] == '4'))
-      {
-        mountflag = 1;
-      }
-      else if ((linebuffer[l - 3] == 'd' || linebuffer[l - 3] == 'D') &&
-               (linebuffer[l - 2] == '7' || linebuffer[l - 2] == '8') &&
-               (linebuffer[l - 1] == '1'))
-      {
-        mountflag = 1;
-      }
-      else if ((linebuffer[l - 3] == 'g' || linebuffer[l - 3] == 'G') &&
-               (linebuffer[l - 2] == '7' || linebuffer[l - 2] == '8') &&
-               (linebuffer[l - 1] == '1'))
-      {
-        mountflag = 1;
-      }
-      else if ((linebuffer[l - 3] == 'd' || linebuffer[l - 3] == 'D') &&
-               (linebuffer[l - 2] == 'n' || linebuffer[l - 2] == 'N') &&
-               (linebuffer[l - 1] == 'p' || linebuffer[l - 1] == 'P') &&
-               !fb_uci_mode)
-      {
-        mountflag = 1;
-      }
-      else if ((linebuffer[l - 3] == 'r' || linebuffer[l - 3] == 'R') &&
-               (linebuffer[l - 2] == 'e' || linebuffer[l - 2] == 'E') &&
-               (linebuffer[l - 1] == 'u' || linebuffer[l - 1] == 'U'))
-      {
-        mountflag = 2;
-      }
+      mountflag = 1;
     }
+  }
+  else if (ext[0] == 0x72 && ext[1] == 0x65 && ext[2] == 0x75) // reu
+  {
+    mountflag = 2;
   }
 }
 
@@ -1329,6 +1321,16 @@ static char is_prg_file(const char *name)
          (name[l - 2] | 0x20) == 0x72 && (name[l - 1] | 0x20) == 0x67; // .prg
 }
 
+static char is_crt_file(const char *name)
+// Whether an (ASCII) file name ends in .crt, any case
+// Output: 1 = cartridge file
+{
+  unsigned l = strlen(name);
+
+  return l >= 5 && name[l - 4] == 0x2e && (name[l - 3] | 0x20) == 0x63 &&
+         (name[l - 2] | 0x20) == 0x72 && (name[l - 1] | 0x20) == 0x74; // .crt
+}
+
 #pragma optimize(0)
 void browse_menu(void)
 // Draw the key-reference side panel; also shows current UCI/IEC, trace, comma1, and demo state
@@ -1495,6 +1497,19 @@ char dir_changedir(char *dirname)
         getDeviceType(device);
 
         uii_mount_disk(imageaid, dirname);
+        if (!UII_SUCCESS)
+        {
+          cwin_fill_rect_raw(&cw, 0, 3, 25, 22, SC_SPACE, cfg.colors.text);
+          cwin_cursor_move(&cw, 0, 3);
+          cwin_console_printf(&cw, cfg.colors.error, "Mounting failed.\n");
+          strncpy(linebuffer, uii_status, 24); // the list is 25 columns wide
+          linebuffer[24] = 0;
+          cwin_console_printf(&cw, cfg.colors.text, "%s\nPress key.", linebuffer);
+          cwin_getch();
+          imageaid = 0;
+          dir_draw(1);
+          return 1;
+        }
         delay(2);
 
         uii_get_path();
@@ -1871,6 +1886,7 @@ void mainLoopBrowse(void)
   char key;
   char done = 0;
   char pendingimage;
+  char tracing;
 
   sorted = 0;
   trace = 0;
@@ -1880,6 +1896,8 @@ void mainLoopBrowse(void)
   runmountflag = 0;
   mountflag = 0;
   inside_mount = 0;
+  showing_partitions = 0;
+  partition_depth = 0;
   fb_uci_mode = 1;
   fb_selection_made = 2;
   browse_device_setup(); // UCI mode: clears the SoftIEC state
@@ -1917,6 +1935,7 @@ void mainLoopBrowse(void)
     case 'd':
       if (!fb_uci_mode)
       {
+        showing_partitions = 0; // the directory is read again
         if (trace == 0)
         {
           trace = 1;
@@ -1946,13 +1965,14 @@ void mainLoopBrowse(void)
       break;
 
     case CH_F1:
+      showing_partitions = 0; // the directory again, if this was the partition list
       dir_draw(1);
       break;
 
     case '2':
     case CH_F2:
     case '+':
-      if (!fb_uci_mode && device)
+      if (!fb_uci_mode && device && !inside_mount) // (a mounted image: leave it first)
       {
         if (++device > MAXDEVID)
         {
@@ -1971,14 +1991,17 @@ void mainLoopBrowse(void)
         }
         showing_partitions = 0;
         partition_depth = 0;
+        trace = 0; // the trace belongs to the drive it was started on
+        depth = 0;
         browse_device_setup();
+        browse_menu();
         memset(&presentdir, 0, sizeof(presentdir));
         dir_draw(1);
       }
       break;
 
     case '-':
-      if (!fb_uci_mode && device)
+      if (!fb_uci_mode && device && !inside_mount)
       {
         if (--device < 8)
         {
@@ -1997,7 +2020,10 @@ void mainLoopBrowse(void)
         }
         showing_partitions = 0;
         partition_depth = 0;
+        trace = 0; // the trace belongs to the drive it was started on
+        depth = 0;
         browse_device_setup();
+        browse_menu();
         memset(&presentdir, 0, sizeof(presentdir));
         dir_draw(1);
       }
@@ -2005,6 +2031,8 @@ void mainLoopBrowse(void)
 
     case CH_F3:
       fb_uci_mode = !fb_uci_mode;
+      showing_partitions = 0;
+      partition_depth = 0;
       trace = 0;
       depth = 0;
       if (inside_mount)
@@ -2121,6 +2149,7 @@ void mainLoopBrowse(void)
       break;
 
     case CH_UARROW:
+      showing_partitions = 0;
       if (trace == 1)
       {
         depth = 0;
@@ -2263,11 +2292,13 @@ void mainLoopBrowse(void)
         break;
       }
       // UCI mode: a .prg file becomes a slot that loads it from this
-      // Ultimate path via the REU (pickmenuslot(), addmountflag 4; path and
+      // Ultimate path via the REU (pickmenuslot(), addmountflag 4), a .crt
+      // file one that has the firmware start it (addmountflag 5; path and
       // name in imagebpath/imagebname, ASCII)
-      if (fb_uci_mode && presentdir.firstelement && is_prg_file(presentdirelement.name))
+      if (fb_uci_mode && presentdir.firstelement &&
+          (is_prg_file(presentdirelement.name) || is_crt_file(presentdirelement.name)))
       {
-        addmountflag = 4;
+        addmountflag = is_crt_file(presentdirelement.name) ? 5 : 4;
         strncpy(imagebname, presentdirelement.name, MAXFILENAME);
         imagebname[MAXFILENAME - 1] = 0;
         uii_get_path();
@@ -2298,11 +2329,16 @@ void mainLoopBrowse(void)
       // else change dir
       if (presentdir.firstelement)
       {
-        if (trace == 1)
+        tracing = trace;
+        if (tracing)
         {
+          if (depth >= 8)
+          {
+            break; // path[] is full
+          }
+          // Counted below, once the directory change worked
           strncpy(path[depth], presentdirelement.name, MAXFILENAME);
           path[depth][MAXFILENAME - 1] = 0;
-          depth++;
         }
         // Entering a disk image on the SoftIEC drive (firmware 3.15+):
         // remember its host path and real file name before the cd, so M
@@ -2321,12 +2357,27 @@ void mainLoopBrowse(void)
         {
           partition_depth++;
         }
-        if (dir_changedir(presentdirelement.name) == 0 && pendingimage && uii_parse_deviceinfo())
+        if (dir_changedir(presentdirelement.name) != 0)
         {
-          iec_inimage = 1;
-          iec_imagedepth = partition_depth - 1;
-          imageaid = uii_devinfo[0].id;
-          browse_menu();
+          // Not a directory or image: nothing entered
+          if (!fb_uci_mode && partition_depth)
+          {
+            partition_depth--;
+          }
+        }
+        else
+        {
+          if (tracing)
+          {
+            depth++;
+          }
+          if (pendingimage && uii_parse_deviceinfo())
+          {
+            iec_inimage = 1;
+            iec_imagedepth = partition_depth - 1;
+            imageaid = uii_devinfo[0].id;
+            browse_menu();
+          }
         }
       }
       if (reuflag)

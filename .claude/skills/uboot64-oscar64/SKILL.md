@@ -93,3 +93,8 @@ Details and examples: docs/ARCHITECTURE.md section 12, docs/OSCAR64_MANUAL.md.
 - Case: `Slot.padding` held a text, so the new `partition` field read as 117.
 - Rule: check what old versions wrote there; bump `CFGVERSION` and convert
   (`src/convert.c`, both upgraders in step).
+
+## cwin_console_printf() has a 200-byte buffer
+- Case: paths and status texts (up to 255) ran over the stack (#32).
+- Rule: `print_long()` (`src/core.c`) for a path or `uii_status`; formats only for
+  texts with a known length.

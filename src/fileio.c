@@ -80,10 +80,21 @@ void CheckStatus(const char *message)
   if (!UII_SUCCESS)
   {
     cwin_console_printf(&cw, cfg.colors.text, "\nI/O error in %s.\n", message);
-    cwin_console_printf(&cw, cfg.colors.text, "\nStatus: %s\n", uii_status);
+    print_long("\nStatus: ", cfg.colors.text);
+    print_long(uii_status, cfg.colors.text);
     uii_abort();
     errorexit("");
   }
+}
+
+char read_status_ok(void)
+// Take the status of a file read, after its data (uii_readdata()), and
+// accept the packet. A read that went well has no status text at all.
+// Output: 1 = the read went well, 0 = error (text in uii_status)
+{
+  uii_readstatus();
+  uii_accept();
+  return !uii_status[0] || UII_SUCCESS;
 }
 
 // File names while a new file is written, see replace_file()
@@ -237,7 +248,9 @@ void load_reu_with_reroute(char *path, char *reu_image, char reusize)
           uii_open_file(1, reu_image);
           if (UII_SUCCESS)
           {
-            cwin_console_printf(&cw, cfg.colors.text, "\nRerouted to %s\n", path);
+            print_long("\nRerouted to ", cfg.colors.text);
+            print_long(path, cfg.colors.text);
+            print_long("\n", cfg.colors.text);
             delay(2);
             found = 1;
           }
@@ -257,8 +270,15 @@ void load_reu_with_reroute(char *path, char *reu_image, char reusize)
     }
   }
 
+  // The status of the load must stay in uii_status for the caller, so the
+  // file is closed only when it went well: "00,OK", or "02,REQUEST
+  // TRUNCATED", the usual answer (uii_load_reu() of the library
+  // up to 1.5.0 always asks for more than 16 MB)
   uii_load_reu(reusize);
-  uii_close_file();
+  if (uii_status[0] == '0')
+  {
+    uii_close_file();
+  }
 }
 
 #pragma code(code)
@@ -326,7 +346,8 @@ __noinline static void file_problem(const char *what, const char *advice)
 // Report a problem with a config or slot file and exit to BASIC
 {
   cwin_console_printf(&cw, cfg.colors.error, "\n%s\n", what);
-  cwin_console_printf(&cw, cfg.colors.text, "Status: %s\n", uii_status);
+  print_long("Status: ", cfg.colors.text);
+  print_long(uii_status, cfg.colors.text);
   uii_abort();
   errorexit(advice);
 }
@@ -354,7 +375,12 @@ __noinline static void replace_file(char *tempname, char *name, long size)
       while (uii_isdataavailable() || uii_ismoredataavailable())
       {
         bytesread = uii_readdata();
-        uii_accept();
+        if (!read_status_ok())
+        {
+          got = 0; // the size will not match
+          count = -1;
+          break;
+        }
         got += bytesread;
       }
       count += got;
@@ -474,8 +500,10 @@ __noinline static void load_slots(char verbose)
     while (uii_isdataavailable() || uii_ismoredataavailable())
     {
       bytesread = uii_readdata();
-      uii_accept();
-      CheckStatus("reading slots");
+      if (!read_status_ok())
+      {
+        CheckStatus("reading slots");
+      }
       if (count + bytesread > end)
       {
         bytesread = end - count;
@@ -580,9 +608,11 @@ void readconfigfile(void)
   }
 
   uii_read_file(sizeof(cfg));
-  CheckStatus("reading config");
   bytesread = uii_readdata();
-  uii_accept();
+  if (!read_status_ok())
+  {
+    CheckStatus("reading config");
+  }
 
   // Read variables from read data. Older config files may be shorter than
   // the current struct (additive fields appended since); copy only the

@@ -4,6 +4,8 @@
 #include "defines.h"
 
 // Function prototypes
+void print_long(const char *str, char color);
+void crt_request(char handle);
 void errorexit(const char *msg);
 void delay(char seconds);
 void mid(const char *src, char start, char length, char *dst, char dstlen);

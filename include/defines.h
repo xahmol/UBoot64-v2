@@ -66,6 +66,8 @@
 #define COMMAND_IMGA 0x04
 #define COMMAND_IMGB 0x08
 #define COMMAND_UCIPRG 0x10 // Program from an Ultimate path (path/file in ASCII), loaded via the REU
+#define COMMAND_UCICRT 0x20 // Cartridge file (.crt) from an Ultimate path (path/file in ASCII), started by the firmware
+#define COMMAND_ULTFILE (COMMAND_UCIPRG | COMMAND_UCICRT) // Slot.path/file are an Ultimate path, not a drive's
 
 // Execute flag values
 #define EXEC_MOUNT 0x01
@@ -90,8 +92,9 @@
 #define ERROR -1
 #define ABORT +1
 
-// Define highest device ID allowed
-#define MAXDEVID 30
+// Define highest device ID allowed (30, the highest possible ID, has no place
+// in iec_devices[]: its entry 22 is ID 4)
+#define MAXDEVID 29
 
 // Firmware 3.15+ SoftIEC partition number reserved for the optional
 // auto-created "whole filesystem at root" partition (cfg.iec_root_partition).
@@ -169,7 +172,6 @@ struct SlotStruct
     char padding[11]; // Padding to make structure size a multiple of 16 (1616), also room for future use
 };
 extern struct SlotStruct Slot;
-extern struct SlotStruct BufferSlot;
 struct ColorPalette
 {
     char background;
@@ -226,7 +228,6 @@ extern char inside_mount;
 extern char iec_devices[23];
 extern char configpath[];
 extern char storagepaths[4][8];
-extern char inside_mount;
 extern char iec_hostpaths; // SoftIEC state of the browsed device, see src/core.c
 extern char iec_rootok;
 extern char iec_inimage;

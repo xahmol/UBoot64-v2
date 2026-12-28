@@ -37,7 +37,7 @@ UPD23 = uboot_upd23
 # (SlotStruct.settings, GitHub #22; the cartridge converts older files,
 # src/convert.c). See CFGVERSION in defines.h.
 VERSION_MAJOR = 4
-VERSION_MINOR = 0
+VERSION_MINOR = 1
 VERSION_PATCH = 0
 VERSION_TIMESTAMP = $(shell date "+%Y%m%d-%H%M")
 VERSION = v$(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_PATCH)-$(VERSION_TIMESTAMP)
@@ -51,6 +51,7 @@ UCILIB_SRCS = $(wildcard $(UCILIB)/include/*.c $(UCILIB)/include/*.h)
 # UII_NETWORK_*: the library's section hook (1.3.0) puts its network module
 # into cartridge bank 1: only the NTP code there (src/time.c) uses it, and
 # bank 0 is full.
+# UII_HTTP_*: the HTTP module into bank 3, used by src/uciprg.c only.
 CFLAGS  = -i=include \
           -i=$(UCILIB)/include \
           -tm=$(SYS) \
@@ -63,7 +64,9 @@ CFLAGS  = -i=include \
           -dHEAPCHECK \
           -dVERSION="\"$(VERSION)\"" \
           -dUII_NETWORK_CODE=bcode1 \
-          -dUII_NETWORK_DATA=bdata1
+          -dUII_NETWORK_DATA=bdata1 \
+          -dUII_HTTP_CODE=bcode3 \
+          -dUII_HTTP_DATA=bdata3
 
 CFLAGSUPD = -i=include \
             -i=$(UCILIB)/include \

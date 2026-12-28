@@ -24,10 +24,13 @@ Usage:
 import argparse
 import json
 import os
+import struct
+import re
 import shutil
 import sys
 import time
 
+import crt
 import d64
 import old_configs
 from screen import Screen, diff
@@ -329,6 +332,10 @@ class DeviceRun:
         self.interrupted_convert_step(st, put)
         self.upgrader_steps(st, put)
         self.file_safety_steps(st, put)
+        self.convert_from_backup_step(st, put)
+        self.edit_cancel_step(st, put)
+        self.crt_step(st, put)
+        self.browser_state_step(st, put)
 
         for _, n in self.config_files() + self.config_files(CONVERT_BACKUPS):
             self.u.delete_file("/%s/%s" % (st, n))
@@ -423,7 +430,8 @@ class DeviceRun:
 
     def browse_step(self):
         """F1 file browser, UCI mode: walk to E2ETEST, enter it, enter the
-        D64 (the firmware lists its directory), F7 back to the menu."""
+        D64 (mounted on drive A, listed in IEC mode), F7 back to the menu.
+        The name is in capitals: not recognised as an image before v4.1.0."""
         def selected(s):
             rows = [y for y in range(5, 25) if s.codes[y * 40 + 2] & 0x80]
             return s.row(rows[0])[:22].rstrip() if rows else ""
@@ -440,9 +448,9 @@ class DeviceRun:
         else:
             raise StepFailed("browser: E2ETEST not found")
         self.keys(["return"], "E2E.D64", timeout=10.0)
-        s = self.keys(["return"], "E2E.D64/", row=4, timeout=10.0)
-        if not s.row(6).startswith("E2E "):
-            self.fail("browser: D64 listing %r" % s.row(6))
+        s = self.keys(["return"], "Inside mount", timeout=25.0)
+        if s.row(5)[:26].split() != ["1", "e2e", "PRG"]:
+            self.fail("browser: D64 listing %r" % s.row(5))
         self.capture("browse-d64", s, [CLOCK, (4, 0, 27)])
         self.keys(["f7"], "Make your choice.", row=24, timeout=15.0)
         self.log("ok browser: folder and D64 entered")
@@ -877,6 +885,198 @@ class DeviceRun:
             self.u.delete_file(folder + "/E2E.REU")
             self.u.remove_dir(folder)
 
+    def current_config(self):
+        cfg = bytearray(old_configs.v3_files()[0])
+        cfg[0] = old_configs.CFGVERSION
+        return bytes(cfg)
+
+    def make_test_folder(self, st):
+        folder = "/%s/E2ETEST" % st
+        if any(n.upper() == "E2ETEST" for n in self.u.list_dir("/" + st) or []):
+            raise StepFailed("%s already exists; not touching it" % folder)
+        self.u.make_dir(folder)
+        return folder
+
+    def convert_from_backup_step(self, st, put):
+        """A conversion cut off while it wrote the new slot file (#33): the
+        slots come from the backup that run had made."""
+        cfg, slots = old_configs.v3_files()
+        put(cfg, old_configs.converted_test_slots()[:7000])
+        self.u.write_file("/%s/DMBSLT.V3" % st, slots)
+        self.start(until="Convert? Y/N", row=None)
+        self.keys_until(["y"], lambda s: s.contains("Convert? Y/N y") or s.contains("Converting."),
+                        "the answer Y", timeout=3.0, stable=False)
+        s = self.wait_text("Press a key to continue.", timeout=60.0)
+        problems = old_configs.check_converted(3, self.u.read_file("/%s/DMBCFG.CFG" % st), self.slot_file(st))
+        if not s.contains("Using the backup of the slot file."):
+            problems.append("no message about the backup")
+        if self.u.read_file("/%s/DMBSLT.V3" % st) != slots:
+            problems.append("the backup was changed")
+        self.u.tap_keys(["space"])
+        for _, n in self.config_files(CONVERT_BACKUPS):
+            self.u.delete_file("/%s/%s" % (st, n))
+        if problems:
+            self.fail("convert from the backup: " + "; ".join(problems))
+        else:
+            self.log("ok convert from the backup of an interrupted run")
+
+    def edit_cancel_step(self, st, put):
+        """F3: a cancelled re-order undoes only that move (#27), RUN/STOP
+        and an empty name leave a slot as it was (#35)."""
+        size = old_configs.CUR_SLOT
+        slots = old_configs.current_slots(
+            [{"menu": n, "file": b"X", "device": 8} for n in (b"FIRST", b"SECOND", b"THIRD", b"FOURTH")])
+        put(self.current_config(), slots)
+        self.start()
+        self.keys(["f3"], "Edit/Re-order/Delete", row=1)
+        self.keys(["f5"], "Choose menu slot to be deleted.")
+        self.keys(["3"], "Are you sure? Y/N")
+        self.keys_until(["y"], lambda s: s.contains("Edit/Re-order/Delete", 1), "slot 3 deleted", timeout=10.0)
+        # Move slot 0 down twice, slot 2 up over the edge, cancel both
+        for slot, key, row in (("0", "cursor_up_down", 5), ("1", ["left_shift", "cursor_up_down"], 20)):
+            self.keys(["f3"], "Choose menu slot to be re-ordered.")
+            self.keys([slot], "to cancel.")
+            name = {"0": "first", "1": "second"}[slot]
+            self.u.tap_keys([key])
+            time.sleep(0.8)
+            self.u.tap_keys([key])
+            self.wait_for(lambda s: s.contains(name, row), "the moved slot", timeout=5.0)
+            self.keys(["f7"], "Edit/Re-order/Delete", row=1, timeout=10.0)
+        # Rename: RUN/STOP, then an empty name
+        for last in ("run_stop", "return"):
+            self.keys(["f1"], "Choose menu slot to be renamed.")
+            self.keys(["0"], "Are you sure? Y/N")
+            self.keys_until(["y"], lambda s: s.contains("Choose name for slot:"), "the name input", stable=False)
+            self.u.tap_keys(["inst_del"] * 6)
+            time.sleep(0.8)
+            self.u.tap_keys([last])
+            self.wait_text("Edit/Re-order/Delete", row=1, timeout=10.0)
+        self.keys(["f7"], "Make your choice.", row=24, timeout=20.0)
+        expected = slots[:3 * size] + bytes([old_configs.CFGVERSION]) + bytes(size - 1) + slots[4 * size:]
+        after = self.slot_file(st)
+        if after != expected:
+            names = [old_configs.slot_field(after, i, "menu") for i in range(5)] + [old_configs.slot_field(after, 17, "menu")]
+            self.fail("cancelled edits changed the slots: %s" % names)
+        else:
+            self.log("ok cancelled re-order, RUN/STOP and an empty name change nothing; the delete is saved")
+
+    def crt_step(self, st, put):
+        """A cartridge file as a slot (#26): RETURN on a .crt in the browser
+        (a name longer than a slot holds, with characters a URL must
+        escape), started by the firmware; then a damaged and a missing file."""
+        f = old_configs.slot_field
+        folder = self.make_test_folder(st)
+        name = "E2E CART +&# WITH A NAME THAT IS LONGER THAN FIFTY CHARACTERS.CRT"
+        try:
+            self.u.write_file(folder + "/" + name, crt.text_cartridge(b"E2E CRT OK"))
+            put(self.current_config(), old_configs.current_slots([]))
+            self.start()
+            self.keys(["f1"], "Filebrowser", row=1, timeout=15.0)
+            self.walk_browser("E2ETEST")
+            self.enter_dir("E2ETEST")
+            self.keys_until(["return"], lambda s: s.contains("Choose slot by pressing key:"), "the slot choice",
+                            timeout=10.0)
+            self.keys(["1"], "Choose name for slot:", timeout=10.0)
+            self.keys(["return"], "Make your choice.", row=24, timeout=20.0)
+            slots = self.slot_file(st)
+            if f(slots, 1, "command") != 0x20 or f(slots, 1, "file") != (name[:45] + "*.CRT").encode():
+                self.fail("cartridge: slot 1 is %r, command %d" % (f(slots, 1, "file"), f(slots, 1, "command")))
+                return
+            self.keys_until(["1"], lambda s: s.contains("e2e crt ok"), "the cartridge", timeout=30.0, stable=False)
+            self.log("ok cartridge: started from its slot")
+            for what, text in (("damaged", "This is not a cartridge file."), ("missing", "Cartridge file not found.")):
+                self.u.delete_file(folder + "/" + name)
+                if what == "damaged":
+                    self.u.write_file(folder + "/" + name, b"NO CARTRIDGE" * 1000)
+                self.start()
+                self.keys_until(["1"], lambda s: s.contains(text), "the error for a %s file" % what,
+                                timeout=30.0, stable=False)
+                self.keys(["space"], "Make your choice.", row=24, timeout=20.0)
+                self.log("ok cartridge: %s file reported, back in the menu" % what)
+            # A type the firmware doesn't know: refused after it has already
+            # written over UBoot64's ROM, so a message and BASIC
+            self.u.write_file(folder + "/" + name, crt.text_cartridge(b"E2E CRT OK", 250))
+            self.start()
+            self.keys_until(["1"], lambda s: s.contains("The cartridge type isn't supported"), "the error for an unknown type",
+                            timeout=30.0, stable=False)
+            self.keys_until(["space"], lambda s: s.contains("basic bytes free"), "BASIC", timeout=15.0, stable=False)
+            self.log("ok cartridge: unknown type reported, then BASIC")
+            if self.slot_file(st) != slots:
+                self.fail("cartridge: the slot file changed")
+        finally:
+            for n in self.u.list_dir(folder) or []:
+                self.u.delete_file(folder + "/" + n)
+            self.u.remove_dir(folder)
+
+    def browser_state_step(self, st, put):
+        """The browser after a failed mount (#31), and folders in UCI mode
+        after the partition list (#28)."""
+        folder = self.make_test_folder(st)
+        drive = self.u.drives().get("a", {})
+        try:
+            self.u.write_file(folder + "/GONE.D64", bytes(174848))
+            put(self.current_config(), old_configs.current_slots([]))
+            self.start()
+            self.keys(["f1"], "Filebrowser", row=1, timeout=15.0)
+            if self.u.softiec_id():
+                self.keys(["f3"], "IEC mode", timeout=20.0)
+                time.sleep(2.0)
+                self.keys_until([F4], lambda s: s.contains("Partitions", 3) or s.contains("No partitions on"),
+                                "the partition list", timeout=15.0)
+                if self.screen().contains("No partitions on"):
+                    self.u.tap_keys(["space"])
+                    time.sleep(1.0)
+                self.keys(["f3"], "[UCI file system]", row=3, timeout=15.0)
+            self.walk_browser("E2ETEST")
+            self.enter_dir("E2ETEST")
+            self.log("ok browser: a folder opens after the partition list")
+            # The firmware mounts even a file that is no image, so the file
+            # goes away after it is listed
+            self.walk_browser("GONE.D64")
+            self.u.delete_file(folder + "/GONE.D64")
+            self.keys(["return"], "Mounting failed.", timeout=15.0)
+            self.keys(["space"], "[UCI file system]", row=3, timeout=10.0)
+            self.log("ok browser: failed mount reported")
+        finally:
+            self.restore_drive("a", drive)
+            for n in self.u.list_dir(folder) or []:
+                self.u.delete_file(folder + "/" + n)
+            self.u.remove_dir(folder)
+
+    def ntp_step(self, st, put):
+        """Time from an NTP server at start-up. Only with --only: it needs
+        internet access, and it sets the Ultimate's clock (to this
+        computer's time zone)."""
+        cfg = bytearray(self.current_config())
+        cfg[1] = 1   # timeon
+        cfg[2:82] = b"POOL.NTP.ORG".ljust(80, b"\0")
+        cfg[83:87] = struct.pack("<l", time.localtime().tm_gmtoff)
+        cfg[87] = 2  # show messages + wait
+        put(bytes(cfg), old_configs.current_slots([]))
+        s = self.start(until="RTC clock set to", row=None)
+        rows = [s.row(y).rstrip() for y in range(25)]
+        self.log("NTP: " + " / ".join(r for r in rows if r)[-400:])
+        shown = next(r for r in rows if "RTC clock set to" in r).split("set to ")[1]
+        digits = [int(x) for x in re.findall(r"\d+", shown)]
+        off = abs(time.mktime(tuple(digits[:6]) + (0, 0, -1)) - time.time())
+        if off > 90:
+            self.fail("NTP: the clock shows %s, %d s off" % (shown, off))
+        else:
+            self.log("ok NTP: clock set to %s" % shown)
+
+    def run_only(self, names):
+        """--only: single steps, after a first start without files."""
+        st = self.first_storage()
+
+        def put(cfg, slots):
+            for _, n in self.config_files():
+                self.u.delete_file("/%s/%s" % (st, n))
+            self.u.write_file("/%s/DMBCFG.CFG" % st, cfg)
+            self.u.write_file("/%s/DMBSLT.CFG" % st, slots)
+
+        for name in names.split(","):
+            getattr(self, name)(st, put)
+
     def run_steps(self):
         # First start: no config or slot files, so defaults are written.
         s = self.start()
@@ -955,7 +1155,10 @@ class DeviceRun:
             return
         self.backup()
         try:
-            self.run_steps()
+            if self.args.only:
+                self.run_only(self.args.only)
+            else:
+                self.run_steps()
         except (StepFailed, UltimateError) as e:
             self.fail(str(e))
         except Exception as e:  # a bug in a step: report it, still restore
@@ -977,6 +1180,7 @@ def main():
     p.add_argument("--crt", default=os.path.join(REPO, "build", "uboot64.crt"))
     p.add_argument("--update", action="store_true", help="write the captures as the new goldens")
     p.add_argument("--restore", action="store_true", help="only restore the backup of an interrupted run")
+    p.add_argument("--only", help="only these steps (method names, comma separated), e.g. crt_step,edit_cancel_step")
     p.add_argument("--password", default=os.environ.get("ULTIMATE_PASSWORD"))
     args = p.parse_args()
 
